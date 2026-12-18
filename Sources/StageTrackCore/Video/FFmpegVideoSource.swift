@@ -355,7 +355,7 @@ enum StreamDiagnostics {
     static func redact(_ diagnostics: String) -> String {
         var text = diagnostics.replacingOccurrences(of: "\0", with: "")
         for pattern in patterns {
-            guard let range = NSRange(text.startIndex..., in: text) else { continue }
+            let range = NSRange(text.startIndex..., in: text)
             text = pattern.stringByReplacingMatches(in: text, range: range, withTemplate: "[redacted]")
         }
         return text
@@ -427,8 +427,8 @@ enum StreamDiagnostics {
     }
 
     private static func matches(_ pattern: String, _ text: String) -> Bool {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let range = NSRange(text.startIndex..., in: text) else { return false }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let range = NSRange(text.startIndex..., in: text)
         return regex.firstMatch(in: text, range: range) != nil
     }
 }
