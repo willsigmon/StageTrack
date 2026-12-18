@@ -78,6 +78,12 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
     public var commandHz = 18.0
     public init() {}
 
+    /// Designate the wide-shot slot without enabling it. Fallback stays off
+    /// until the operator confirms the real preset is safe and turns it on.
+    public mutating func useAsWideFallback(_ id: Int) {
+        fallbackPreset = min(89, max(0, id))
+    }
+
     public var validated: Self {
         var s = self
         s.deadzoneX = min(0.6, max(0.01, deadzoneX))

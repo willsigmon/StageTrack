@@ -236,8 +236,7 @@ private struct PresetBank: View {
         .contextMenu {
             Button("Rename…") { name = label; renaming = id }
             Button("Use as wide fallback") {
-                console.settings.tracking.fallbackPreset = id
-                console.settings.tracking.fallbackEnabled = true
+                console.useAsWideFallback(id)
             }
             Divider()
             Button("Clear camera preset…", role: .destructive) { clearing = id }

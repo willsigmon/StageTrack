@@ -285,4 +285,42 @@ final class ConsoleTests: XCTestCase {
         XCTAssertEqual(moved.rect.width, start.rect.width, accuracy: 0.0001)
         XCTAssertEqual(moved.rect.origin, .zero)
     }
+
+    func testVISCATimeoutCopyMatchesTransport() {
+        let udp = OperatorConsole.viscaTimeoutMessage(transport: .udp)
+        let tcp = OperatorConsole.viscaTimeoutMessage(transport: .tcp)
+        XCTAssertEqual(udp, "No reply. Check the port and UDP framing.")
+        XCTAssertEqual(tcp, "No reply. Check the port and connection.")
+        XCTAssertTrue(udp.contains("UDP framing"))
+        XCTAssertFalse(tcp.localizedCaseInsensitiveContains("udp"))
+        XCTAssertFalse(tcp.localizedCaseInsensitiveContains("framing"))
+    }
+
+    @MainActor
+    func testPresetWideFallbackStaysOptIn() {
+        let console = OperatorConsole(store: nil)
+        XCTAssertFalse(console.settings.tracking.fallbackEnabled)
+        console.useAsWideFallback(5)
+        XCTAssertEqual(console.settings.tracking.fallbackPreset, 5)
+        XCTAssertFalse(console.settings.tracking.fallbackEnabled)
+        console.settings.tracking.fallbackEnabled = true
+        console.useAsWideFallback(2)
+        XCTAssertEqual(console.settings.tracking.fallbackPreset, 2)
+        XCTAssertTrue(console.settings.tracking.fallbackEnabled)
+    }
+
+    func testStopControlNameIsStopPTZ() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let menu = try String(contentsOf: root.appending(path: "Sources/StageTrackApp/StageTrackApp.swift"))
+        let transport = try String(contentsOf: root.appending(path: "Sources/StageTrackApp/ConsoleView.swift"))
+        let deck = try String(contentsOf: root.appending(path: "Sources/StageTrackApp/ControlDeck.swift"))
+        XCTAssertFalse(menu.contains("Stop all motion"))
+        XCTAssertFalse(transport.contains("Stop all motion"))
+        XCTAssertTrue(menu.contains("OperatorLabel.stopPTZ"))
+        XCTAssertTrue(transport.contains("OperatorLabel.stopPTZ"))
+        XCTAssertEqual(OperatorLabel.stopPTZ, "Stop PTZ")
+        XCTAssertTrue(deck.contains("useAsWideFallback"))
+        XCTAssertFalse(deck.contains("fallbackEnabled = true"))
+    }
 }

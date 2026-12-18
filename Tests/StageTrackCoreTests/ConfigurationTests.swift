@@ -75,6 +75,43 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertThrowsError(try FFmpeg.input(URL(fileURLWithPath: "/")))
     }
 
+    func testGenerationSwitchPreservesCustomPorts() {
+        var custom = CameraConfiguration()
+        custom.port = 52381
+        custom.rtspPort = 8554
+        custom.select(.ptzOpticsG2)
+        XCTAssertEqual(custom.generation, .ptzOpticsG2)
+        XCTAssertEqual(custom.port, 52381)
+        XCTAssertEqual(custom.rtspPort, 8554)
+        custom.select(.ptzOpticsG3Move)
+        XCTAssertEqual(custom.port, 52381)
+        XCTAssertEqual(custom.rtspPort, 8554)
+        custom.select(.autoGeneric)
+        XCTAssertEqual(custom.port, 52381)
+        XCTAssertEqual(custom.rtspPort, 8554)
+
+        var mixed = CameraConfiguration()
+        mixed.rtspPort = 8554
+        mixed.select(.ptzOpticsG2)
+        XCTAssertEqual(mixed.port, CameraGeneration.ptzOpticsG2.defaults.udpPort)
+        XCTAssertEqual(mixed.rtspPort, 8554)
+
+        var tcp = CameraConfiguration()
+        tcp.select(.tcp)
+        tcp.port = 6000
+        tcp.select(.ptzOpticsG3Move)
+        XCTAssertEqual(tcp.transport, .tcp)
+        XCTAssertEqual(tcp.port, 6000)
+        XCTAssertEqual(tcp.rtspPort, CameraGeneration.ptzOpticsG3Move.defaults.rtspPort)
+
+        var transport = CameraConfiguration()
+        transport.port = 52381
+        transport.select(.tcp)
+        XCTAssertEqual(transport.port, CameraGeneration.autoGeneric.defaults.tcpPort)
+        transport.select(.udp)
+        XCTAssertEqual(transport.port, CameraGeneration.autoGeneric.defaults.udpPort)
+    }
+
     func testRejectsInvalidHostsAndPorts() {
         for value in ["", "10.0.0.256", "camera:500", "rtsp://example", "a/b", " cam.local", "x@y", "x?y", "z\nq"] {
             XCTAssertFalse(CameraConfiguration.validHost(value), value)

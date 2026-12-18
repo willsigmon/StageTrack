@@ -194,6 +194,24 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(s.validated.deadzone.maxY, 1, accuracy: 1e-8)
     }
 
+    func testWideFallbackAssignmentDoesNotEnableRecall() {
+        var tuning = TrackingSettings()
+        XCTAssertFalse(tuning.fallbackEnabled)
+        XCTAssertEqual(tuning.fallbackPreset, 1)
+        tuning.useAsWideFallback(4)
+        XCTAssertEqual(tuning.fallbackPreset, 4)
+        XCTAssertFalse(tuning.fallbackEnabled)
+        tuning.fallbackEnabled = true
+        tuning.useAsWideFallback(8)
+        XCTAssertEqual(tuning.fallbackPreset, 8)
+        XCTAssertTrue(tuning.fallbackEnabled)
+        tuning.useAsWideFallback(200)
+        XCTAssertEqual(tuning.fallbackPreset, 89)
+        tuning.useAsWideFallback(-3)
+        XCTAssertEqual(tuning.fallbackPreset, 0)
+        XCTAssertTrue(tuning.fallbackEnabled)
+    }
+
     func testBriefOcclusionStopsAndReacquiresWithoutWhipThenRecallsOnlyOnce() {
         var tracker = TrackingController()
         var s = settings

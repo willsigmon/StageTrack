@@ -178,7 +178,17 @@ final class OperatorConsole {
         let config = draft
         do {
             try config.validateControl()
-            let stream = try FFmpegVideoSource(url: config.streamURL(login: login))
+            let streamURL = try config.streamURL(login: login)
+            let executable: URL
+            switch FFmpeg.lookup() {
+            case .found(let url):
+                executable = url
+            case .missing:
+                throw VideoError.missingFFmpeg
+            case .unlaunchable:
+                throw VideoError.decoderLaunch
+            }
+            let stream = try FFmpegVideoSource(url: streamURL, executable: executable)
             let client = try VISCAClient(configuration: config)
             await retireSource()
             guard !closed else { return }
@@ -564,6 +574,11 @@ extension OperatorConsole {
         selectedPreset = id
     }
 
+    /// Menu action for "Use as wide fallback". Assigns the slot only.
+    func useAsWideFallback(_ id: Int) {
+        settings.tracking.useAsWideFallback(id)
+    }
+
     func clearPreset(_ id: Int) {
         guard canControl else { return }
         pause()
@@ -600,9 +615,18 @@ extension OperatorConsole {
     }
 }
 
-// MARK: - A ready UDP socket does not prove the camera is listening.
+// MARK: - A ready socket does not prove the camera is listening.
 
 extension OperatorConsole {
+    nonisolated static func viscaTimeoutMessage(transport: VISCATransport) -> String {
+        switch transport {
+        case .udp:
+            return "No reply. Check the port and UDP framing."
+        case .tcp:
+            return "No reply. Check the port and connection."
+        }
+    }
+
     private func controlEvent(_ event: ControlEvent) {
         switch event {
         case .ready:
@@ -611,7 +635,7 @@ extension OperatorConsole {
             confirmation = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, let self, !self.controlReady else { return }
-                self.controlStatus = "No reply. Check the port and UDP framing."
+                self.controlStatus = Self.viscaTimeoutMessage(transport: self.settings.camera.transport)
             }
         case .stopUnconfirmed:
             pause()
