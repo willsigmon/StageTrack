@@ -75,11 +75,107 @@ final class VideoTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "rtsp://127.0.0.1/2"))
         let stream = try FFmpegVideoSource(url: url, executable: URL(fileURLWithPath: "/nonexistent/ffmpeg"))
         var failure: String?
+        var retried = false
         for await event in stream.events() {
             if case .failed(let message) = event { failure = message }
+            if case .reconnecting = event { retried = true }
         }
         await stream.stop()
         XCTAssertEqual(failure, VideoError.decoderLaunch.localizedDescription)
+        XCTAssertFalse(retried)
+    }
+
+    func testClassifierHidesCredentialsAndNamesSetupFailures() {
+        let secret = "s3cret-token"
+        let url = "rtsp://operator:\(secret)@10.9.8.7:554/2"
+        let samples: [(String, VideoError)] = [
+            ("\(url)\nmethod DESCRIBE failed: 401 Unauthorized", .authentication),
+            ("\(url) Server returned 403 Forbidden", .authentication),
+            ("file '\(url)'\nmethod DESCRIBE failed: 404 Not Found", .streamNotFound),
+            ("\(url)\nConnection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable),
+            ("\(url)\nCould not find codec parameters for stream 0", .unsupportedCodec),
+            ("dyld[99]: Library not loaded: /usr/local/opt/x264/lib/libx264.dylib", .decoderLaunch),
+            ("rtsp://user:401\(secret)@cam.local/2\nConnection refused", .unreachable),
+            ("option timeout 4000000\n\(url)", .endOfStream),
+        ]
+        var messages: [String] = []
+        for (sample, expected) in samples {
+            let failure = StreamDiagnostics.classify(sample)
+            XCTAssertEqual(failure, expected, sample)
+            let message = failure.localizedDescription
+            messages.append(message)
+            XCTAssertFalse(message.contains(secret), message)
+            XCTAssertFalse(message.contains("operator:"), message)
+            XCTAssertFalse(message.contains("10.9.8.7"), message)
+            XCTAssertFalse(message.localizedCaseInsensitiveContains("rtsp://"), message)
+            let redacted = StreamDiagnostics.redact(sample)
+            XCTAssertFalse(redacted.contains(secret), redacted)
+            XCTAssertFalse(redacted.localizedCaseInsensitiveContains("rtsp://"), redacted)
+        }
+        let distinct: [VideoError] = [.authentication, .streamNotFound, .unreachable, .unsupportedCodec, .decoderLaunch]
+        XCTAssertEqual(Set(distinct.map(\.localizedDescription)).count, distinct.count)
+        XCTAssertEqual(StreamDiagnostics.classify(""), .endOfStream)
+        XCTAssertFalse(messages.joined().contains(secret))
+    }
+
+    func testLocateSkipsUnlaunchableBinary() throws {
+        let root = try temporaryScripts()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let broken = try scriptDirectory(root, "broken", """
+        #!/bin/sh
+        echo 'dyld: Library not loaded: /usr/local/opt/x264/lib/libx264.dylib' >&2
+        exit 127
+        """)
+        let healthy = try scriptDirectory(root, "healthy", """
+        #!/bin/sh
+        exit 0
+        """)
+        let empty = root.appendingPathComponent("empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let chosen = FFmpeg.locate(in: [broken.path, healthy.path])
+        XCTAssertEqual(chosen?.resolvingSymlinksInPath().path,
+                       healthy.appendingPathComponent("ffmpeg").resolvingSymlinksInPath().path)
+        XCTAssertEqual(FFmpeg.lookup(in: [broken.path]), .unlaunchable)
+        XCTAssertNil(FFmpeg.locate(in: [broken.path]))
+        XCTAssertEqual(FFmpeg.lookup(in: [empty.path]), .missing)
+        XCTAssertNil(FFmpeg.locate(in: [empty.path]))
+        if case .found(let url) = FFmpeg.lookup(in: [healthy.path, broken.path]) {
+            XCTAssertEqual(url.resolvingSymlinksInPath().path,
+                           healthy.appendingPathComponent("ffmpeg").resolvingSymlinksInPath().path)
+        } else {
+            XCTFail("Working FFmpeg should be selected")
+        }
+    }
+
+    func testBrokenAndCredentialedDecoderDoesNotLoopAsVideoLoss() async throws {
+        let secret = "s3cret-token"
+        let address = "rtsp://operator:\(secret)@10.9.8.7:554/2"
+        let url = try XCTUnwrap(URL(string: address))
+        let cases: [(String, VideoError, Bool)] = [
+            ("", .decoderLaunch, true),
+            ("dyld: Library not loaded: /usr/local/opt/x264/lib/libx264.dylib", .decoderLaunch, true),
+            ("method DESCRIBE failed: 401 Unauthorized", .authentication, true),
+            ("method DESCRIBE failed: 404 Not Found", .streamNotFound, true),
+            ("Could not find codec parameters for stream 0", .unsupportedCodec, true),
+            ("Connection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable, false),
+        ]
+        for (line, expected, stops) in cases {
+            let root = try temporaryScripts()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let directory = try scriptDirectory(root, "bin", decoderScript(line))
+            let executable = directory.appendingPathComponent("ffmpeg")
+            let source = try FFmpegVideoSource(url: url, executable: executable)
+            let events = await collectEvents(from: source)
+            let shown = events.map(eventText).joined(separator: "\n")
+            XCTAssertFalse(shown.contains(secret), shown)
+            XCTAssertFalse(shown.contains("operator:"), shown)
+            XCTAssertFalse(shown.contains("10.9.8.7"), shown)
+            XCTAssertFalse(shown.localizedCaseInsensitiveContains("rtsp://"), shown)
+            let messages = events.compactMap(operatorMessage)
+            XCTAssertEqual(messages, [expected.localizedDescription], shown)
+            let retried = events.contains { if case .reconnecting = $0 { return true } else { return false } }
+            XCTAssertEqual(retried, !stops, shown)
+        }
     }
 
     @MainActor
@@ -108,6 +204,86 @@ final class VideoTests: XCTestCase {
         await camera.shutdown()
         XCTAssertEqual(camera.velocity, .stopped)
         XCTAssertEqual(camera.zoomRate, 0)
+    }
+}
+
+private func temporaryScripts() throws -> URL {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("stagetrack-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return root
+}
+
+private func scriptDirectory(_ root: URL, _ name: String, _ script: String) throws -> URL {
+    let directory = root.appendingPathComponent(name, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appendingPathComponent("ffmpeg")
+    try Data(script.utf8).write(to: file)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    return directory
+}
+
+private func decoderScript(_ line: String) -> String {
+    if line.isEmpty { return "#!/bin/sh\nexit 127\n" }
+    let quoted = "'" + line.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    return "#!/bin/sh\ncat >&2\nprintf '%s\\n' \(quoted)\nexit 1\n"
+}
+
+private func collectEvents(from source: FFmpegVideoSource) async -> [VideoEvent] {
+    let events = await withTaskGroup(of: [VideoEvent].self) { group in
+        group.addTask {
+            var events: [VideoEvent] = []
+            for await event in source.events() {
+                events.append(event)
+                switch event {
+                case .failed:
+                    return events
+                case .reconnecting:
+                    source.cancel()
+                    return events
+                case .connecting, .frame:
+                    if events.count > 8 {
+                        source.cancel()
+                        return events
+                    }
+                }
+            }
+            return events
+        }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(5))
+            source.cancel()
+            return []
+        }
+        let first = await group.next() ?? []
+        group.cancelAll()
+        return first
+    }
+    await source.stop()
+    return events
+}
+
+private func eventText(_ event: VideoEvent) -> String {
+    switch event {
+    case .connecting:
+        return "connecting"
+    case .frame:
+        return "frame"
+    case .reconnecting(let seconds, let reason):
+        return "reconnecting \(seconds) \(reason)"
+    case .failed(let message):
+        return "failed \(message)"
+    }
+}
+
+private func operatorMessage(_ event: VideoEvent) -> String? {
+    switch event {
+    case .failed(let message):
+        return message
+    case .reconnecting(_, let reason):
+        return reason
+    case .connecting, .frame:
+        return nil
     }
 }
 

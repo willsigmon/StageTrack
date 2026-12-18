@@ -1,6 +1,10 @@
 import StageTrackCore
 import SwiftUI
 
+enum OperatorLabel {
+    static let stopPTZ = "Stop PTZ"
+}
+
 struct ConsoleView: View {
     @Bindable var console: OperatorConsole
 
@@ -137,13 +141,13 @@ struct ConsoleView: View {
             .help(console.editingZone ? "Finish editing the stage zone first" : "Start or pause tracking (Space)")
             .accessibilityLabel(console.tracking ? "Pause tracking" : "Start tracking")
             Button { console.emergencyStop() } label: {
-                Label("Stop PTZ", systemImage: "stop.fill")
+                Label(OperatorLabel.stopPTZ, systemImage: "stop.fill")
                     .font(Desk.heading).foregroundStyle(Desk.warning)
                     .padding(.horizontal, 16).frame(height: 44)
             }
             .buttonStyle(KeyStyle())
             .help("Pause tracking and stop pan, tilt and zoom (Escape)")
-            .accessibilityLabel("Stop all motion")
+            .accessibilityLabel(OperatorLabel.stopPTZ)
         }
     }
 }

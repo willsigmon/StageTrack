@@ -107,8 +107,8 @@ struct CameraInspector: View {
                 }
                 .padding(.top, 8)
             }
-            if FFmpeg.locate() == nil {
-                Text(VideoError.missingFFmpeg.localizedDescription)
+            if let notice = FFmpeg.lookup().notice {
+                Text(notice)
                     .foregroundStyle(Desk.warning).fixedSize(horizontal: false, vertical: true)
             }
             Button { Task { await console.connect() } } label: {

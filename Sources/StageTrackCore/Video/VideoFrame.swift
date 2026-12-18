@@ -6,6 +6,8 @@ import VideoToolbox
 
 public enum VideoError: LocalizedError, Equatable {
     case missingFFmpeg, decoderLaunch, pixelBuffer, endOfStream, preview, vision
+    /// Credential-free commissioning results. Messages never include a URL or login.
+    case authentication, streamNotFound, unreachable, unsupportedCodec
 
     public var errorDescription: String? {
         switch self {
@@ -15,6 +17,10 @@ public enum VideoError: LocalizedError, Equatable {
         case .endOfStream: return "Video interrupted. Check the RTSP URL, login and network."
         case .preview: return "Could not prepare the preview."
         case .vision: return "Person detection failed. Tracking paused."
+        case .authentication: return "RTSP authentication failed. Check the username and password."
+        case .streamNotFound: return "RTSP stream not found. Check the path (for example /1 or /2)."
+        case .unreachable: return "Camera unreachable. Check the host, RTSP port and network."
+        case .unsupportedCodec: return "Unsupported video codec. Try the other stream or update FFmpeg."
         }
     }
 }

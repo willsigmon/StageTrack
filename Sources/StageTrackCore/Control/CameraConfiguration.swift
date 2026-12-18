@@ -70,10 +70,18 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         port = generation.defaults.port(for: transport)
     }
 
+    /// Keep a port the operator changed. Ports still equal to the previous
+    /// profile's defaults take the new profile's defaults; custom values stay.
     public mutating func select(_ generation: CameraGeneration) {
+        let previous = self.generation.defaults
+        let next = generation.defaults
+        if port == previous.port(for: transport) {
+            port = next.port(for: transport)
+        }
+        if rtspPort == previous.rtspPort {
+            rtspPort = next.rtspPort
+        }
         self.generation = generation
-        port = generation.defaults.port(for: transport)
-        rtspPort = generation.defaults.rtspPort
     }
 
     public static func validHost(_ host: String) -> Bool {

@@ -69,7 +69,7 @@ struct StageTrackApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandMenu("Camera") {
-                Button("Stop all motion") { delegate.console.emergencyStop() }
+                Button(OperatorLabel.stopPTZ) { delegate.console.emergencyStop() }
                     .keyboardShortcut(.escape, modifiers: [])
                 Button("Toggle tracking") { delegate.console.toggleTracking() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
