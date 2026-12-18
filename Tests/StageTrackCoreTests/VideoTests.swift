@@ -226,7 +226,9 @@ private func scriptDirectory(_ root: URL, _ name: String, _ script: String) thro
 private func decoderScript(_ line: String) -> String {
     if line.isEmpty { return "#!/bin/sh\nexit 127\n" }
     let quoted = "'" + line.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    return "#!/bin/sh\ncat >&2\nprintf '%s\\n' \(quoted)\nexit 1\n"
+    // The diagnostic must go to stderr. printf without a redirect writes the
+    // line to stdout, which the frame reader discards as a short stream.
+    return "#!/bin/sh\ncat >&2\nprintf '%s\\n' \(quoted) >&2\nexit 1\n"
 }
 
 private func collectEvents(from source: FFmpegVideoSource) async -> [VideoEvent] {

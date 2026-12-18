@@ -266,7 +266,7 @@ public final class FFmpegVideoSource: @unchecked Sendable {
         let stdout = Pipe()
         let stderr = Pipe()
         let capture = DiagnosticCapture(pipe: stderr)
-        capture.start(stderr.fileHandleForReading)
+        capture.start()
         var launched = false
         var watchdog: DispatchSourceTimer?
         let startedAt = ProcessInfo.processInfo.systemUptime
@@ -275,13 +275,24 @@ public final class FFmpegVideoSource: @unchecked Sendable {
         diagnosedRuntime = 0
         defer {
             watchdog?.cancel()
-            try? stdout.fileHandleForReading.close()
             if launched {
-                terminateChild()
+                // Stdout EOF can arrive while the child is still inside exit(),
+                // flushing block-buffered stderr. SIGTERM in that window drops
+                // the diagnostic. Wait briefly for a natural exit first.
+                if !isCancelled {
+                    let grace = ProcessInfo.processInfo.systemUptime + 0.25
+                    while process.isRunning && ProcessInfo.processInfo.systemUptime < grace {
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                }
+                if process.isRunning { terminateChild() }
                 process.waitUntilExit()
                 diagnosedStatus = process.terminationStatus
                 diagnosedRuntime = ProcessInfo.processInfo.systemUptime - startedAt
             }
+            // Close our stdout read end only after the child is gone so a
+            // writer still flushing cannot be killed by SIGPIPE.
+            try? stdout.fileHandleForReading.close()
             // Classify, then drop the text. It can echo the stdin URL.
             diagnosed = StreamDiagnostics.classify(capture.finish())
             lock.withLock { child = nil }
@@ -439,25 +450,36 @@ private final class DiagnosticCapture: @unchecked Sendable {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "StageTrack.RTSP.diagnostics", qos: .utility)
     private let writeEnd: FileHandle
+    private let readEnd: FileHandle
+    /// Signaled only after the read side has observed EOF.
+    private let drained = DispatchSemaphore(value: 0)
     private var bytes = Data()
     private let limit = 12_288
     private var started = false
 
     init(pipe: Pipe) {
         writeEnd = pipe.fileHandleForWriting
+        readEnd = pipe.fileHandleForReading
     }
 
-    func start(_ handle: FileHandle) {
-        let fd = handle.fileDescriptor
+    func start() {
+        let fd = readEnd.fileDescriptor
         started = true
-        queue.async { [weak self] in
-            self?.drain(fd)
+        // Strong capture: a weak self that vanishes before EOF would leave
+        // finish() waiting on a semaphore that is never signaled.
+        queue.async { [self] in
+            self.drain(fd)
+            self.drained.signal()
         }
     }
 
+    /// Call after the child has exited. Closing the last write end unblocks
+    /// the drain, and the result is whatever was read through EOF.
     func finish() -> String {
         try? writeEnd.close()
-        if started { queue.sync {} }
+        if started {
+            _ = drained.wait(timeout: .now() + 2)
+        }
         return lock.withLock {
             let text = String(decoding: bytes, as: UTF8.self)
             bytes.removeAll(keepingCapacity: false)
