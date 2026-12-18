@@ -1,0 +1,265 @@
+import Foundation
+import Network
+import StageTrackCore
+import XCTest
+@testable import StageTrackApp
+
+/// A complete, loopback-only camera session. These tests exercise the operator
+/// model and all three camera protocols together, not just the individual codecs.
+final class CameraSessionTests: XCTestCase {
+    @MainActor
+    func testLiveReadinessManualOverrideCGIFenceAndPausedReconnect() async throws {
+        guard FFmpeg.locate() != nil else { throw XCTSkip("Install FFmpeg to test the live control path.") }
+        let control = try LoopbackPeer(.udp)
+        let video = try LocalRTSP()
+        let http = try LocalCGI()
+        defer { video.close(); control.close(); http.close() }
+        video.dropFirstAutomatically = false
+        let console = OperatorConsole(store: nil)
+        var config = try await control.start()
+        config.useCGIForPresets = true
+        config.httpPort = try await http.start()
+        config.rtspPort = try await startVideo(video)
+        console.draft = config
+        console.login = StreamLogin(username: "operator", password: "local")
+        console.start()
+        XCTAssertGreaterThan(config.httpPort, 0)
+        await console.connect()
+        XCTAssertFalse(console.simulator, console.warning ?? "Camera session did not start")
+        do {
+            try await control.wait { control.packets.count >= 2 }
+            XCTAssertFalse(console.controlReady, "Socket readiness alone must not enable a real camera")
+            XCTAssertFalse(console.canStart)
+            XCTAssertEqual(control.packets[0], try VISCA.packet(.inquiry(.panTilt), transport: .udp))
+            XCTAssertEqual(control.packets[1], try VISCA.packet(.inquiry(.zoom), transport: .udp, sequence: 1))
+            control.reply([1,17,0,11,0,0,0,0, 144,80, 0,0,0,2, 15,15,15,15,255])
+            control.reply([1,17,0,7,0,0,0,1, 144,80, 0,0,3,4,255])
+            try await control.wait { console.canStart && console.position.contains("Z 52") }
+            XCTAssertTrue(video.authOK)
+            XCTAssertEqual(console.source, .live)
+            XCTAssertFalse(console.tracking)
+            XCTAssertTrue(console.position.contains("P 2  T -1"))
+            console.toggleTracking()
+            XCTAssertTrue(console.tracking)
+            console.beginManual(.move(x: 1, y: 0))
+            XCTAssertFalse(console.tracking)
+            console.home()
+            // The pending VISCA stop must be resolved before CGI moves the
+            // camera. Drop the first stop to force the bounded retry.
+            try await control.wait { control.packets.count >= 5 }
+            XCTAssertEqual(control.packets[2], try VISCA.packet(.drive(.init(pan: 9, tilt: 0)), transport: .udp, sequence: 2))
+            XCTAssertEqual(control.packets[3], try VISCA.packet(.stop, transport: .udp, sequence: 3))
+            XCTAssertEqual(control.packets[4], try VISCA.packet(.stop, transport: .udp, sequence: 4))
+            XCTAssertTrue(http.received.isEmpty)
+            control.complete(4)
+            try await control.wait { !console.sendingCGI }
+            XCTAssertEqual(http.received, ["/cgi-bin/ptzctrl.cgi?ptzcmd&home"])
+
+            console.choosePreset(4)
+            console.emergencyStop()
+            try await control.wait { control.packets.count >= 7 }
+            control.complete(5)
+            control.complete(6)
+            console.beginManual(.zoom(.tele))
+            try await control.wait { control.packets.count >= 8 }
+            video.drop()
+            try await control.wait { console.frame == nil && control.packets.count >= 9 }
+            XCTAssertEqual(control.packets[8], try VISCA.packet(.stopZoom, transport: .udp, sequence: 8))
+            control.complete(8)
+            XCTAssertNil(console.manual)
+            XCTAssertFalse(console.tracking)
+            XCTAssertFalse(console.canJog)
+            try await control.wait { video.plays == 2 && console.source == .live }
+            XCTAssertEqual(http.received.count, 1, "Escape cancelled the queued preset")
+            XCTAssertNil(console.manual)
+            XCTAssertFalse(console.tracking)
+            XCTAssertEqual(console.velocity, .stopped)
+            XCTAssertTrue(console.canStart)
+
+            // Lose only VISCA while the video is still healthy. The idle
+            // probe must be bounded and a recovered reply must not move.
+            console.beginManual(.move(x: -1, y: 0))
+            let time = ProcessInfo.processInfo.systemUptime
+            console.checkControlFreshness(at: time + 2.1)
+            console.checkControlFreshness(at: time + 2.2)
+            try await control.wait { control.packets.count >= 11 }
+            XCTAssertEqual(control.packets[10], try VISCA.packet(.inquiry(.panTilt), transport: .udp, sequence: 10))
+            console.checkControlFreshness(at: time + 4.2)
+            XCTAssertFalse(console.controlReady)
+            XCTAssertFalse(console.canJog)
+            XCTAssertNil(console.manual)
+            XCTAssertEqual(console.velocity, .stopped)
+            try await control.wait { control.packets.count >= 12 }
+            XCTAssertEqual(control.packets[11], try VISCA.packet(.stop, transport: .udp, sequence: 11))
+            // An unresponsive but open VISCA socket can still retry the stop.
+            // Do not start a CGI home until the retry is resolved.
+            console.home()
+            try await control.wait { control.packets.count >= 13 }
+            XCTAssertEqual(http.received.count, 1)
+            control.complete(12)
+            control.reply([1,17,0,11,0,0,0,10, 144,80, 0,0,0,2, 15,15,15,15,255])
+            try await control.wait { console.controlReady && !console.sendingCGI }
+            XCTAssertEqual(http.received.count, 2)
+            XCTAssertNil(console.manual)
+            XCTAssertFalse(console.tracking)
+            await console.useSimulator()
+            try await control.wait { console.simulator && console.frame != nil && !video.connected }
+            XCTAssertFalse(console.controlReady)
+            XCTAssertTrue(console.position.isEmpty)
+        } catch {
+            print("Loopback status: \(console.source.label), \(console.controlStatus), \(control.packets.count) datagrams, \(video.plays) PLAYs, \(http.received)")
+            await console.shutdown()
+            throw error
+        }
+        await console.shutdown()
+    }
+
+    @MainActor
+    func testCGIOnlyStopSurvivesQuitAndAttemptsBothAxesEvenIfOneFails() async throws {
+        guard FFmpeg.locate() != nil else { throw XCTSkip("Install FFmpeg to test the live control path.") }
+        let control = try LoopbackPeer(.udp)
+        let video = try LocalRTSP()
+        let http = try LocalCGI()
+        defer { video.close(); control.close(); http.close() }
+        video.stall = true
+        http.rejectPanStop = true
+        let console = OperatorConsole(store: nil)
+        var config = try await control.start()
+        config.useCGIForPresets = true
+        config.httpPort = try await http.start()
+        config.rtspPort = try await startVideo(video)
+        console.draft = config
+        XCTAssertGreaterThan(config.httpPort, 0)
+        await console.connect()
+        XCTAssertFalse(console.simulator, console.warning ?? "Camera session did not start")
+        XCTAssertFalse(console.controlReady)
+        XCTAssertTrue(console.canRecall)
+        console.home()
+        console.emergencyStop()
+        console.emergencyStop()
+        XCTAssertFalse(console.canRecall)
+        await console.shutdown()
+        XCTAssertEqual(http.received.sorted(), [
+            "/cgi-bin/ptzctrl.cgi?ptzcmd&ptzstop&1&1",
+            "/cgi-bin/ptzctrl.cgi?ptzcmd&zoomstop&1",
+        ])
+        XCTAssertNil(console.frame)
+    }
+
+    @MainActor
+    func testQuitDuringSourceChangeWaitsForOutstandingStop() async throws {
+        guard FFmpeg.locate() != nil else { throw XCTSkip("Install FFmpeg to test the live control path.") }
+        let control = try LoopbackPeer(.udp)
+        let video = try LocalRTSP()
+        let http = try LocalCGI()
+        defer { video.close(); control.close(); http.close() }
+        http.holdResponses = true
+        let console = OperatorConsole(store: nil)
+        var config = try await control.start()
+        config.useCGIForPresets = true
+        config.httpPort = try await http.start()
+        config.rtspPort = try await startVideo(video)
+        console.draft = config
+        await console.connect()
+        console.emergencyStop()
+        try await control.wait { http.received.count == 2 }
+        let swap = Task { await console.useSimulator() }
+        try await control.wait { console.switching }
+        var terminated = false
+        let quit = Task {
+            await console.shutdown()
+            terminated = true
+        }
+        // Keep the stop requests open longer than the decoder's kill timeout.
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertFalse(terminated, "Quit must wait for the same in-progress source retirement")
+        http.finishResponses()
+        await swap.value
+        await quit.value
+        XCTAssertTrue(terminated)
+        XCTAssertNil(console.frame)
+        XCTAssertFalse(console.simulator)
+    }
+
+    @MainActor
+    private func startVideo(_ server: LocalRTSP) async throws -> Int {
+        let url = try await server.start()
+        return try XCTUnwrap(url.port)
+    }
+}
+
+@MainActor
+private extension LoopbackPeer {
+    func complete(_ sequence: UInt8) {
+        reply([1,17,0,3,0,0,0,sequence,144,81,255])
+    }
+}
+
+/// One HTTP request per connection, with a bounded receive buffer.
+@MainActor
+private final class LocalCGI {
+    private let listener: NWListener
+    private var active: [NWConnection] = []
+    private(set) var received: [String] = []
+    var rejectPanStop = false
+    var holdResponses = false
+    private var pending: [() -> Void] = []
+
+    func finishResponses() {
+        pending.forEach { $0() }
+        pending.removeAll()
+    }
+
+    init() throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: params)
+    }
+
+    func start() async throws -> Int {
+        listener.newConnectionHandler = { [weak self] client in
+            MainActor.assumeIsolated {
+                guard let self else { client.cancel(); return }
+                self.active.append(client)
+                client.start(queue: .main)
+                self.read(client, buffer: Data())
+            }
+        }
+        listener.start(queue: .main)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while (listener.port?.rawValue ?? 0) == 0, .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return Int(try XCTUnwrap(listener.port).rawValue)
+    }
+
+    func close() {
+        active.forEach { $0.cancel() }
+        listener.cancel()
+    }
+
+    private func read(_ client: NWConnection, buffer: Data) {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, done, error in
+            MainActor.assumeIsolated {
+                guard let self, let data, error == nil else { client.cancel(); return }
+                let request = buffer + data
+                guard request.count <= 8192 else { client.cancel(); return }
+                guard request.range(of: Data("\r\n\r\n".utf8)) != nil else {
+                    if !done { self.read(client, buffer: request) }
+                    return
+                }
+                let fields = String(decoding: request, as: UTF8.self).split(separator: " ")
+                guard fields.count >= 2, fields[0] == "GET" else { client.cancel(); return }
+                let path = String(fields[1])
+                self.received.append(path)
+                let status = self.rejectPanStop && path.contains("ptzstop") ? "403 Forbidden" : "200 OK"
+                let reply = "HTTP/1.1 \(status)\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+                let finish = {
+                    client.send(content: Data(reply.utf8), completion: .contentProcessed { _ in client.cancel() })
+                }
+                if self.holdResponses { self.pending.append(finish) }
+                else { finish() }
+            }
+        }
+    }
+}
