@@ -29,7 +29,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         var result = self
         result.camera = camera.persistable
         result.tracking = tracking.clamped(toPreset: result.camera.generation.defaults.maxPreset)
-        result.zone = StageZone(rect: zone.rect)
+        result.zone = zone.sanitized
         result.presetLabels = (0..<9).map { i in
             let name = presetLabels.indices.contains(i) ?
                 presetLabels[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""

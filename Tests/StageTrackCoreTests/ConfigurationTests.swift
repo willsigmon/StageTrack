@@ -144,6 +144,7 @@ final class ConfigurationTests: XCTestCase {
         s.presetLabels[5] = "Keyboard"
         try store.save(s)
         XCTAssertEqual(try store.load(), s)
+        XCTAssertEqual(StageZone(left: 0.19, right: 0.88, top: 0.06, bottom: 0.76).sanitized.right, 0.88)
         s.camera.customURL = "rtsp://u:private@camera.local/"
         s.tracking.maxPan = 200
         s.zone.left = 1.2

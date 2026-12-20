@@ -47,6 +47,19 @@ public struct StageZone: Codable, Equatable, Sendable {
         self.init(left: rect.minX, right: rect.maxX, top: rect.minY, bottom: rect.maxY)
     }
 
+    /// Clamp each stored edge. A zone that is already inside the image is
+    /// returned unchanged, so `0.88` does not become `0.88 - left + left`.
+    public var sanitized: Self {
+        let x = min(0.95, max(0, left))
+        let y = min(0.95, max(0, top))
+        return StageZone(
+            left: x,
+            right: min(1, max(x + 0.05, right)),
+            top: y,
+            bottom: min(1, max(y + 0.05, bottom))
+        )
+    }
+
     public func includes(_ person: Person) -> Bool {
         let box = person.box
         guard person.confidence >= 0.45, box.width > 0, box.height > 0,
