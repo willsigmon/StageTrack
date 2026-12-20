@@ -79,13 +79,12 @@ private struct TrackingInspector: View {
             HStack {
                 Text("Framing").font(Desk.heading)
                 Spacer()
-                Picker("Detection", selection: tuning.upperBodyOnly) {
-                    Text("Upper body").tag(true)
-                    Text("Full body").tag(false)
+                Picker("Detection", selection: tuning.framing) {
+                    ForEach(FramingMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()
                 .fixedSize()
-                .help("Changing the detection area pauses tracking")
+                .help("Head follows the face, and the top of the body when the face turns away. Changing this pauses tracking.")
             }
             Adjustment("Horizontal deadzone", value: tuning.deadzoneX, range: 0.01...0.60)
             Adjustment("Vertical deadzone", value: Binding(get: { tuning.deadzoneY.wrappedValue }, set: {
@@ -94,7 +93,7 @@ private struct TrackingInspector: View {
                 tuning.wrappedValue = updated.validated
             }), range: 0.01...0.60)
             Adjustment("Headroom", value: tuning.headroom, range: -offset...offset)
-                .help("Positive values frame the person higher in the image")
+                .help("Lifts the head in the frame. The top of the head stays on screen.")
         }
         SectionLine()
         VStack(alignment: .leading, spacing: 12) {
@@ -111,7 +110,16 @@ private struct TrackingInspector: View {
             Toggle("Recall wide preset", isOn: tuning.fallbackEnabled)
                 .help("Return to a known wide shot only after the hold expires")
             if console.settings.tracking.fallbackEnabled {
-                Stepper(value: tuning.fallbackPreset, in: 0...console.draft.generation.defaults.maxPreset) {
+                Stepper(value: Binding(
+                    get: { console.settings.tracking.fallbackPreset },
+                    set: { newValue in
+                        let current = console.settings.tracking.fallbackPreset
+                        let generation = console.settings.camera.generation
+                        let limit = generation.defaults.maxPreset
+                        console.settings.tracking.fallbackPreset = VISCA.nearestUsablePreset(
+                            newValue, limit: limit, generation: generation, towardHigher: newValue > current)
+                    }
+                ), in: 0...console.draft.generation.defaults.maxPreset) {
                     let index = console.settings.tracking.fallbackPreset
                     LabeledContent("Fallback", value: "\(index)  \(fallbackName(index))")
                 }
@@ -180,7 +188,7 @@ private struct ZoneInspector: View {
     }
 }
 
-private struct Adjustment: View {
+struct Adjustment: View {
     enum Format { case percent, seconds, multiplier, step }
     let name: String
     @Binding var value: Double

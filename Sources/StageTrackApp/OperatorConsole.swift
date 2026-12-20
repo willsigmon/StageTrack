@@ -33,7 +33,7 @@ enum Jog: Equatable {
 final class OperatorConsole {
     var settings: AppSettings {
         didSet {
-            if settings.tracking.upperBodyOnly != oldValue.tracking.upperBodyOnly ||
+            if settings.tracking.framing != oldValue.tracking.framing ||
                 settings.zone != oldValue.zone {
                 if tracking || locked || manual != nil { pause() }
             }
@@ -96,6 +96,8 @@ final class OperatorConsole {
     private(set) var selectedPreset: Int?
     private(set) var position = ""
     private(set) var neuralEngine = false
+    /// Commands accepted by the camera controller, including preset setup. Tests read this.
+    private(set) var issued: [CameraCommand] = []
 
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var store: SettingsStore?
@@ -118,6 +120,16 @@ final class OperatorConsole {
     @ObservationIgnored private var lastFrameTime: Double?
     @ObservationIgnored private var lastReplyTime: Double?
     @ObservationIgnored private var probeTime: Double?
+    @ObservationIgnored private var presetTask: Task<Void, Never>?
+    @ObservationIgnored private var autofocusTask: Task<Void, Never>?
+    @ObservationIgnored private var recallArmed = false
+    @ObservationIgnored private var recallSentAt: Double?
+    @ObservationIgnored private var pendingCompletions = 0
+
+    /// A G2 often stays quiet while a slow preset runs, and UDP drops replies.
+    /// Reconnect handles a closed socket; this probe is only the backstop.
+    static let controlQuietInterval: TimeInterval = 8
+    static let controlProbeGrace: TimeInterval = 5
 
     init(store: SettingsStore? = .standard) {
         var initial = AppSettings()
@@ -241,7 +253,7 @@ final class OperatorConsole {
                 previous = time
                 do {
                     let result = try await renderer.preview(at: time - start, pose: mock.pose,
-                                                            upperBodyOnly: self.settings.tracking.upperBodyOnly)
+                                                            framing: self.settings.tracking.framing)
                     guard !Task.isCancelled, self.sourceID == id else { break }
                     self.accept(result)
                 } catch {
@@ -268,10 +280,10 @@ final class OperatorConsole {
                     self.videoLost(.failed(reason))
                 case .frame(let raw):
                     do {
-                        let upper = self.settings.tracking.upperBodyOnly
-                        let result = try await detector.analyze(raw, upperBodyOnly: upper)
+                        let framing = self.settings.tracking.framing
+                        let result = try await detector.analyze(raw, framing: framing)
                         let ane = await detector.selectedNeuralEngine
-                        guard self.sourceID == id, !Task.isCancelled, upper == self.settings.tracking.upperBodyOnly else {
+                        guard self.sourceID == id, !Task.isCancelled, framing == self.settings.tracking.framing else {
                             continue
                         }
                         self.neuralEngine = ane
@@ -452,6 +464,11 @@ extension OperatorConsole {
 
     func pause() {
         savingPreset = false
+        presetTask?.cancel()
+        autofocusTask?.cancel()
+        recallArmed = false
+        recallSentAt = nil
+        pendingCompletions = 0
         motionGeneration &+= 1
         if sendingCGI && pendingCGI != .stop {
             cgiTask?.cancel()
@@ -461,7 +478,9 @@ extension OperatorConsole {
         }
         tracking = false
         endManual()
-        if velocity != .stopped { issue(.stop) }
+        if velocity != .stopped {
+            if controlReady || simulator { issue(.stop) } else { velocity = .stopped }
+        }
         tracker.reset()
         target = nil
         locked = false
@@ -577,18 +596,104 @@ extension OperatorConsole {
 
     private func recallOrStore(_ id: Int, save: Bool, automatic: Bool) {
         if !automatic { pause() }
+        if !save, let reason = VISCA.reservedPreset(id, generation: settings.camera.generation) {
+            selectedPreset = nil
+            showWarning(reason)
+            return
+        }
         let message = save ? "Save requested for preset \(id)" : "Recall requested for preset \(id)"
         if !simulator && settings.camera.useCGIForPresets {
             sendCGI(save ? .store(id) : .recall(id), message: message)
-        } else if issue(.preset(save ? .set : .recall, id)) {
-            notify(message)
+            if !save {
+                recallArmed = settings.camera.keepAutofocus
+                recallSentAt = now
+                armAutofocus(owner: motionGeneration)
+            }
+        } else if save {
+            if issue(.preset(.set, id)) { notify(message) }
+        } else {
+            beginRecall(id, owner: motionGeneration, message: message)
         }
         selectedPreset = id
     }
 
+    /// Speed and Motion Sync go out before the recall, with a short gap so a
+    /// G2 command buffer does not drop the speed and then snap the move.
+    private func beginRecall(_ id: Int, owner: UInt, message: String) {
+        let plan = PresetTransition(speed: settings.camera.presetSpeed,
+                                    motionSync: settings.camera.motionSync,
+                                    recall: id).commands(for: settings.camera.generation)
+        presetTask?.cancel()
+        presetTask = Task { [weak self] in
+            for (index, command) in plan.enumerated() {
+                guard let self, self.motionGeneration == owner, !Task.isCancelled else { return }
+                guard self.issue(command) else { return }
+                self.pendingCompletions += 1
+                let isRecall = index == plan.count - 1
+                if isRecall {
+                    self.recallSentAt = self.now
+                    self.recallArmed = self.settings.camera.keepAutofocus
+                    self.notify(message)
+                    self.armAutofocus(owner: owner)
+                } else {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
+    }
+
+    private func armAutofocus(owner: UInt) {
+        guard settings.camera.keepAutofocus else { return }
+        autofocusTask?.cancel()
+        let delay = simulator ? PresetTransition.simulatorFallback : PresetTransition.fallbackDelay
+        autofocusTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            self?.restoreAutofocus(owner: owner)
+        }
+    }
+
+    /// Unlock, then autofocus, then one confirming autofocus after the camera
+    /// has had time to apply the focus mode stored in the preset.
+    private func restoreAutofocus(owner: UInt) {
+        guard recallArmed, motionGeneration == owner, settings.camera.keepAutofocus else { return }
+        recallArmed = false
+        autofocusTask?.cancel()
+        guard issue(.focus(.unlock)) else { return }
+        autofocusTask = Task { [weak self] in
+            try? await Task.sleep(for: PresetTransition.focusGap)
+            guard let self, self.motionGeneration == owner else { return }
+            guard self.issue(.focus(.automatic)) else { return }
+            try? await Task.sleep(for: PresetTransition.confirmDelay)
+            guard self.motionGeneration == owner else { return }
+            _ = self.issue(.focus(.automatic))
+        }
+    }
+
     /// Menu action for "Use as wide fallback". Assigns the slot only.
     func useAsWideFallback(_ id: Int) {
-        settings.tracking.useAsWideFallback(id, limit: settings.camera.presetLimit)
+        let limit = settings.camera.presetLimit
+        let usable = VISCA.nearestUsablePreset(id, limit: limit, generation: settings.camera.generation,
+                                               towardHigher: false)
+        settings.tracking.useAsWideFallback(usable, limit: limit)
+        if usable != id, let reason = VISCA.reservedPreset(id, generation: settings.camera.generation) {
+            showWarning(reason)
+        }
+    }
+
+    func setPresetSpeed(_ speed: Int) {
+        let value = min(24, max(1, speed))
+        draft.presetSpeed = value
+        settings.camera.presetSpeed = value
+    }
+
+    func setMotionSync(_ enabled: Bool) {
+        draft.motionSync = enabled
+        settings.camera.motionSync = enabled
+    }
+
+    func setKeepAutofocus(_ enabled: Bool) {
+        draft.keepAutofocus = enabled
+        settings.camera.keepAutofocus = enabled
     }
 
     func clearPreset(_ id: Int) {
@@ -609,6 +714,7 @@ extension OperatorConsole {
         do {
             let wire = try command.prepared(for: settings.camera)
             try controller.send(wire)
+            issued.append(command)
             if case .drive(let value) = command {
                 velocity = value
                 if value != .stopped { selectedPreset = nil }
@@ -678,17 +784,31 @@ extension OperatorConsole {
         case .stopUnconfirmed:
             pause()
             showWarning("Stop not confirmed. Verify motion at the camera before continuing.")
+        case .reconnecting:
+            confirmation?.cancel()
+            let wasReady = controlReady
+            controlReady = false
+            lastReplyTime = nil
+            probeTime = nil
+            controlStatus = "Reconnecting VISCA…"
+            if tracking || manual != nil { pause() }
+            if wasReady {
+                showWarning("VISCA dropped. Reconnecting. Verify the camera is stopped.")
+            }
         case .failed(let reason):
             confirmation?.cancel()
             controlReady = false
-            controlStatus = "VISCA disconnected"
-            pause()
-            showWarning("Control lost. Tracking stays paused. Verify that motion stopped at the camera. \(reason)")
+            controlStatus = "Reconnecting VISCA…"
+            if tracking || manual != nil { pause() }
+            showWarning("VISCA is not responding. StageTrack will keep trying. \(reason)")
         case .reply(let response):
             lastReplyTime = now
             probeTime = nil
             switch response {
             case .error(_, let code):
+                // Buffer full and cancelled are normal when a drive update overlaps
+                // on a G2. The camera is alive; do not drop the link or the shot.
+                if controlReady && (code == 0x03 || code == 0x04) { return }
                 if tracking || manual != nil { pause() }
                 showWarning(CameraError.rejected(code).localizedDescription)
                 return
@@ -696,7 +816,14 @@ extension OperatorConsole {
                 panTiltPosition = "P \(pan)  T \(tilt)"
             case .zoom(let zoom):
                 zoomPosition = "Z \(zoom)"
-            case .acknowledgement, .completion:
+            case .acknowledgement:
+                return
+            case .completion:
+                if pendingCompletions > 0 { pendingCompletions -= 1 }
+                if recallArmed, pendingCompletions == 0, let recallSentAt,
+                   now - recallSentAt >= 0.4 {
+                    restoreAutofocus(owner: motionGeneration)
+                }
                 return
             }
             confirmation?.cancel()
@@ -706,19 +833,19 @@ extension OperatorConsole {
         }
     }
 
-    /// A UDP socket can stay ready after the camera disappears. A position
-    /// query after two quiet seconds costs at most 0.5 Hz; ordinary replies
-    /// suppress it. A late reply can restore control, never resume motion.
+    /// A UDP socket can stay ready after the camera disappears. The quiet
+    /// window is long enough for a G2 to finish a slow preset without a
+    /// reply. A late reply can restore control, never resume motion.
     func checkControlFreshness(at time: Double) {
         guard !simulator, !closed, !switching, controlReady, let lastReplyTime else { return }
         if let probeTime {
-            guard time - probeTime >= 2 else { return }
+            guard time - probeTime >= Self.controlProbeGrace else { return }
             pause()
             controlReady = false
             self.probeTime = nil
             controlStatus = "VISCA timed out. Read position or reconnect."
             showWarning("VISCA stopped responding. Verify motion at the camera.")
-        } else if time - lastReplyTime >= 2 {
+        } else if time - lastReplyTime >= Self.controlQuietInterval {
             probeTime = time
             issue(.inquiry(panTiltPosition.isEmpty ? .zoom : .panTilt))
         }

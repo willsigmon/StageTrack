@@ -37,6 +37,12 @@ public enum CameraCommand: Equatable, Sendable {
     case zoom(ZoomDirection, speed: Int)
     case focus(FocusMode)
     case preset(PresetAction, Int)
+    /// Preset recall speed. `1` is slow and `24` is fast (`0x01`…`0x18`).
+    case presetSpeed(Int)
+    /// PTZOptics G2 Motion Sync. When this is on, it overrides the web UI preset speed.
+    case motionSync(Bool)
+    /// Motion Sync max speed, same 1…24 stage as preset recall speed.
+    case motionSyncSpeed(Int)
     case home
     case inquiry(PositionInquiry)
 
@@ -50,12 +56,13 @@ public enum CameraCommand: Equatable, Sendable {
 }
 
 public enum CameraError: Error, LocalizedError, Equatable, Sendable {
-    case invalidPreset(limit: Int), invalidAddress, malformedResponse, notReady
+    case invalidPreset(limit: Int), reservedPreset(String), invalidAddress, malformedResponse, notReady
     case rejected(UInt8), http(Int), invalidStream, invalidCredentials
 
     public var errorDescription: String? {
         switch self {
         case .invalidPreset(let limit): return "Choose a preset between 0 and \(limit)."
+        case .reservedPreset(let reason): return reason
         case .invalidAddress: return "Check the camera host, VISCA address (1–7) and port (1–65535)."
         case .malformedResponse: return "Unexpected camera reply. Check the model and protocol."
         case .notReady: return "Camera control is not connected. Check the port and reconnect."
@@ -102,6 +109,13 @@ public enum VISCA {
             case .lock: return [camera, 0x0A, 0x04, 0x68, 0x02, 0xFF]
             case .unlock: return [camera, 0x0A, 0x04, 0x68, 0x03, 0xFF]
             }
+        case .presetSpeed(let speed):
+            return [camera, 0x01, 0x06, 0x01, speedByte(speed), 0xFF]
+        case .motionSync(let enabled):
+            return [camera, 0x0A, 0x11, 0x13, enabled ? 0x02 : 0x03, 0xFF]
+        case .motionSyncSpeed(let speed):
+            // `pq` in the G2 manual is one speed byte, 0x01…0x18.
+            return [camera, 0x0A, 0x11, 0x14, speedByte(speed), 0xFF]
         case let .preset(action, index):
             guard (0...limit).contains(index) else { throw CameraError.invalidPreset(limit: limit) }
             return [camera, 0x01, 0x04, 0x3F, action.rawValue, UInt8(index), 0xFF]
@@ -109,6 +123,52 @@ public enum VISCA {
         case .inquiry(.panTilt): return [camera, 0x09, 0x06, 0x12, 0xFF]
         case .inquiry(.zoom): return [camera, 0x09, 0x04, 0x47, 0xFF]
         }
+    }
+
+    /// PTZOptics documents preset and Motion Sync speeds as 1…24.
+    static func speedByte(_ speed: Int) -> UInt8 {
+        UInt8(min(24, max(1, speed)))
+    }
+
+    /// G2 reserves these numbers. 90 is Home, 95 opens the menu, 255 is stop.
+    /// Recalling them from a tracking fallback or a wide slot is not a shot.
+    public static func reservedPreset(_ id: Int, generation: CameraGeneration) -> String? {
+        switch generation {
+        case .pt12xSdiWhG2, .ptzOpticsG2:
+            switch id {
+            case 90:
+                return "Preset 90 is Home on this PTZOptics camera. Choose another slot."
+            case 91...94, 96...99:
+                return "Preset \(id) is reserved on PTZOptics G2. Choose another slot."
+            case 95:
+                return "Preset 95 opens the camera menu on PTZOptics G2. Choose another slot."
+            case 255:
+                return "Preset 255 stops motion. It is not a stored shot."
+            default:
+                return nil
+            }
+        case .autoGeneric, .ptzOpticsG3Move:
+            return nil
+        }
+    }
+
+    /// Step off a reserved number in the direction the stepper moved.
+    public static func nearestUsablePreset(_ id: Int, limit: Int, generation: CameraGeneration,
+                                           towardHigher: Bool) -> Int {
+        let cap = min(254, max(0, limit))
+        let start = min(cap, max(0, id))
+        if reservedPreset(start, generation: generation) == nil { return start }
+        let direction = towardHigher ? 1 : -1
+        func usable(_ value: Int) -> Bool {
+            (0...cap).contains(value) && reservedPreset(value, generation: generation) == nil
+        }
+        for step in 1...32 where usable(start + direction * step) {
+            return start + direction * step
+        }
+        for step in 1...32 where usable(start - direction * step) {
+            return start - direction * step
+        }
+        return min(cap, 1)
     }
 
     public static func packet(_ command: CameraCommand, transport: VISCATransport,
@@ -157,6 +217,27 @@ public enum VISCA {
         default: throw CameraError.malformedResponse
         }
     }
+
+    /// One datagram may carry an ACK and a completion back to back. A framed
+    /// packet still keeps its sequence. Raw packets, including UDP 1259, are
+    /// split on `0xFF` so a combined reply is not thrown away as malformed.
+    public static func responses(in packet: Data, hasHeader: Bool) -> [(sequence: UInt32?, response: VISCAResponse)] {
+        if hasHeader, let one = try? decode(packet, hasHeader: true) {
+            return [one]
+        }
+        var payload = packet
+        var sequence: UInt32?
+        if hasHeader, packet.count >= 8, packet.first == 1 {
+            let bytes = Array(packet)
+            sequence = bytes[4..<8].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            payload = packet.dropFirst(8)
+        }
+        var parser = VISCAStreamDecoder()
+        return parser.append(payload).compactMap { message in
+            guard let decoded = try? decode(message, hasHeader: false) else { return nil }
+            return (sequence, decoded.response)
+        }
+    }
 }
 
 /// TCP may fragment a reply or deliver multiple replies in the same read.
@@ -180,6 +261,46 @@ struct VISCAStreamDecoder {
     }
 }
 
+/// Commands sent around a preset recall on a PTZOptics G2. Motion Sync, when
+/// left on at the camera's fast cap, ignores the web UI preset-speed number.
+/// The sync cap and the recall speed are therefore the same calm value.
+public struct PresetTransition: Equatable, Sendable {
+    public var speed: Int
+    public var motionSync: Bool
+    public var recall: Int
+
+    public init(speed: Int, motionSync: Bool, recall: Int) {
+        self.speed = speed
+        self.motionSync = motionSync
+        self.recall = recall
+    }
+
+    public func commands(for generation: CameraGeneration) -> [CameraCommand] {
+        let speed = min(24, max(1, self.speed))
+        var steps: [CameraCommand] = []
+        if generation.usesG2PresetMotion {
+            steps.append(.motionSyncSpeed(speed))
+            steps.append(.motionSync(motionSync))
+            steps.append(.presetSpeed(speed))
+        }
+        steps.append(.preset(.recall, recall))
+        return steps
+    }
+
+    /// Unlock first. A preset saved in manual focus also locks focus on some G2 firmware.
+    public static let autofocusRestore: [CameraCommand] = [.focus(.unlock), .focus(.automatic)]
+
+    /// Wait this long after the recall packet before treating a completion as
+    /// "the move finished", so a setup-command completion cannot fire autofocus early.
+    public static let completionGrace: Duration = .milliseconds(400)
+    /// If UDP drops the completion, still restore autofocus after the move should have ended.
+    public static let fallbackDelay: Duration = .seconds(5)
+    public static let simulatorFallback: Duration = .milliseconds(200)
+    /// Gap between unlock and autofocus, and before the confirming autofocus pulse.
+    public static let focusGap: Duration = .milliseconds(120)
+    public static let confirmDelay: Duration = .milliseconds(700)
+}
+
 extension CameraCommand {
     /// Apply the profile's preset range and, when asked, reverse pan and tilt.
     /// Zoom, focus, home and presets keep their direction. The returned drive
@@ -188,6 +309,9 @@ extension CameraCommand {
         if case .preset(_, let id) = self {
             let limit = configuration.presetLimit
             guard (0...limit).contains(id) else { throw CameraError.invalidPreset(limit: limit) }
+            if let reason = VISCA.reservedPreset(id, generation: configuration.generation) {
+                throw CameraError.reservedPreset(reason)
+            }
         }
         guard configuration.invertPanTilt, case .drive(let velocity) = self else { return self }
         return .drive(Velocity(pan: -velocity.pan, tilt: -velocity.tilt))

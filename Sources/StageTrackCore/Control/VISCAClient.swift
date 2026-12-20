@@ -9,6 +9,8 @@ public protocol CameraController: AnyObject {
 
 public enum ControlEvent: Equatable, Sendable {
     case ready
+    /// The socket dropped or the peer closed it. A new connection is already scheduled.
+    case reconnecting
     case stopUnconfirmed
     case reply(VISCAResponse)
     case failed(String)
@@ -19,7 +21,9 @@ public enum ControlEvent: Equatable, Sendable {
 /// NWConnection does the actual socket work asynchronously.
 @MainActor
 public final class VISCAClient: CameraController {
-    private let connection: NWConnection
+    private let host: NWEndpoint.Host
+    private let port: NWEndpoint.Port
+    private var connection: NWConnection
     private let transport: VISCATransport
     private let framed: Bool
     private let address: Int
@@ -28,6 +32,10 @@ public final class VISCAClient: CameraController {
     private var decoder = VISCAStreamDecoder()
     private var started = false
     private var closed = false
+    private var everReady = false
+    private var generation = 0
+    private var reconnectAttempt = 0
+    private var reconnectTask: Task<Void, Never>?
     private var inFlight = 0
     private var closing = false
     private enum Axis { case panTilt, zoom }
@@ -52,32 +60,98 @@ public final class VISCAClient: CameraController {
         framed = transport == .udp && configuration.udpHeader
         address = configuration.viscaAddress
         maxPreset = configuration.presetLimit
+        host = NWEndpoint.Host(configuration.host)
+        self.port = port
+        connection = Self.makeConnection(host: host, port: port, transport: transport)
+    }
+
+    /// Keepalive stops a quiet PT12X from looking dead, and a peer reset can
+    /// open a new socket instead of latching "disconnected".
+    private static func makeConnection(host: NWEndpoint.Host, port: NWEndpoint.Port,
+                                       transport: VISCATransport) -> NWConnection {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 4
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 5
+        tcp.keepaliveInterval = 2
+        tcp.keepaliveCount = 3
         let parameters = transport == .udp ? NWParameters.udp : NWParameters(tls: nil, tcp: tcp)
-        connection = NWConnection(host: NWEndpoint.Host(configuration.host), port: port, using: parameters)
+        return NWConnection(host: host, port: port, using: parameters)
     }
 
     public func start() {
         guard !started, !closed else { return }
         started = true
+        open()
+    }
+
+    private func open() {
+        let generation = self.generation
+        let connection = Self.makeConnection(host: host, port: port, transport: transport)
+        self.connection = connection
         connection.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
-                guard let self, !self.closed else { return }
+                guard let self, self.generation == generation, !self.closed else { return }
                 switch state {
                 case .ready:
+                    self.everReady = true
+                    self.reconnectAttempt = 0
                     self.isReady = true
-                    self.receive()
+                    self.receive(generation)
                     self.onEvent?(.ready)
-                case .waiting(let error), .failed(let error):
-                    // Do not let Network replay pending motion after a network change.
-                    self.fail(error.localizedDescription)
-                default: break
+                case .waiting:
+                    // Network can recover a waiting path on its own. Do not
+                    // cancel it. Motion still has to stop until a reply returns.
+                    if self.everReady {
+                        self.isReady = false
+                        self.onEvent?(.reconnecting)
+                    }
+                case .failed(let error):
+                    self.interrupt(error.localizedDescription, generation: generation)
+                case .cancelled:
+                    break
+                default:
+                    break
                 }
             }
         }
         connection.start(queue: .main)
+    }
+
+    /// Replace a dead socket. The first failure is reported; later tries stay
+    /// in reconnecting so the console does not get stuck on one dropped TCP session.
+    private func interrupt(_ reason: String, generation: Int) {
+        guard !closed, !closing, self.generation == generation else { return }
+        self.generation &+= 1
+        isReady = false
+        inFlight = 0
+        decoder = VISCAStreamDecoder()
+        let wasMoving = driving || zooming
+        driving = false
+        zooming = false
+        stops.removeAll()
+        connection.cancel()
+        if wasMoving { onEvent?(.stopUnconfirmed) }
+        if everReady || reconnectAttempt > 0 {
+            onEvent?(.reconnecting)
+        } else {
+            onEvent?(.failed(reason))
+        }
+        scheduleReconnect()
+    }
+
+    private func scheduleReconnect() {
+        guard reconnectTask == nil, !closed, !closing else { return }
+        let attempt = reconnectAttempt
+        reconnectAttempt += 1
+        let delay = min(5_000, 200 << min(attempt, 4))
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard let self, !self.closed, !self.closing else { return }
+            self.reconnectTask = nil
+            self.open()
+        }
     }
 
     public func send(_ command: CameraCommand) throws {
@@ -104,11 +178,12 @@ public final class VISCAClient: CameraController {
                                      address: address, maxPreset: maxPreset)
         sequence &+= 1
         inFlight += 1
+        let generation = self.generation
         connection.send(content: packet, completion: .contentProcessed { [weak self] error in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.generation == generation else { return }
                 self.inFlight -= 1
-                if let error, !self.closed { self.fail(error.localizedDescription) }
+                if let error, !self.closed { self.interrupt(error.localizedDescription, generation: generation) }
             }
         })
     }
@@ -170,43 +245,37 @@ public final class VISCAClient: CameraController {
         while inFlight > 0 || !stops.isEmpty, .now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(5))
         }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        generation &+= 1
         closed = true
         isReady = false
         stops.removeAll()
         connection.cancel()
     }
 
-    private func fail(_ reason: String) {
-        guard !closed else { return }
-        isReady = false
-        closed = true
-        stops.removeAll()
-        connection.cancel()
-        onEvent?(.failed(reason))
-        onEvent = nil
-    }
-
-    private func receive() {
-        guard isReady, !closed else { return }
+    private func receive(_ generation: Int) {
+        guard isReady, !closed, self.generation == generation else { return }
         let completion: @Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void = {
             [weak self] data, _, complete, error in
             MainActor.assumeIsolated {
-                guard let self, !self.closed else { return }
+                guard let self, !self.closed, self.generation == generation else { return }
                 if let data {
                     let packets = self.transport == .udp ? [data] : self.decoder.append(data)
                     for packet in packets {
-                        if let result = try? VISCA.decode(packet, hasHeader: self.framed) {
+                        for result in VISCA.responses(in: packet, hasHeader: self.framed) {
                             self.observe(result.response, sequence: result.sequence)
                             self.onEvent?(.reply(result.response))
                         }
                     }
                 }
                 if let error {
-                    self.fail(error.localizedDescription)
+                    self.interrupt(error.localizedDescription, generation: generation)
                 } else if self.transport == .tcp && complete {
-                    self.fail("Camera closed the control socket.")
+                    // PT12X often closes TCP 5678 across an idle gap. Open another socket.
+                    self.interrupt("Camera closed the control socket.", generation: generation)
                 } else {
-                    self.receive()
+                    self.receive(generation)
                 }
             }
         }

@@ -84,11 +84,13 @@ final class CameraSessionTests: XCTestCase {
             // probe must be bounded and a recovered reply must not move.
             console.beginManual(.move(x: -1, y: 0))
             let time = ProcessInfo.processInfo.systemUptime
-            console.checkControlFreshness(at: time + 2.1)
-            console.checkControlFreshness(at: time + 2.2)
+            let quiet = OperatorConsole.controlQuietInterval
+            let grace = OperatorConsole.controlProbeGrace
+            console.checkControlFreshness(at: time + quiet + 0.1)
+            console.checkControlFreshness(at: time + quiet + 0.2)
             try await control.wait { control.packets.count >= 11 }
             XCTAssertEqual(control.packets[10], try VISCA.packet(.inquiry(.panTilt), transport: .udp, sequence: 10))
-            console.checkControlFreshness(at: time + 4.2)
+            console.checkControlFreshness(at: time + quiet + grace + 0.1)
             XCTAssertFalse(console.controlReady)
             XCTAssertFalse(console.canJog)
             XCTAssertNil(console.manual)

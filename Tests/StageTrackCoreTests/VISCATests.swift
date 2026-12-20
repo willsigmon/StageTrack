@@ -86,4 +86,47 @@ final class VISCATests: XCTestCase {
         XCTAssertEqual(parser.append(Data([2, 3, 4, 255])), [Data([144, 80, 1, 2, 3, 4, 255])])
         XCTAssertTrue(parser.append(Data(repeating: 0, count: 2048)).isEmpty)
     }
+
+    func testPresetSpeedAndMotionSyncPackets() throws {
+        try verify(.presetSpeed(7), [0x81, 0x01, 0x06, 0x01, 0x07, 0xFF])
+        try verify(.presetSpeed(1), [0x81, 0x01, 0x06, 0x01, 0x01, 0xFF])
+        try verify(.presetSpeed(24), [0x81, 0x01, 0x06, 0x01, 0x18, 0xFF])
+        try verify(.presetSpeed(0), [0x81, 0x01, 0x06, 0x01, 0x01, 0xFF])
+        try verify(.presetSpeed(40), [0x81, 0x01, 0x06, 0x01, 0x18, 0xFF])
+        try verify(.motionSync(true), [0x81, 0x0A, 0x11, 0x13, 0x02, 0xFF])
+        try verify(.motionSync(false), [0x81, 0x0A, 0x11, 0x13, 0x03, 0xFF])
+        try verify(.motionSyncSpeed(7), [0x81, 0x0A, 0x11, 0x14, 0x07, 0xFF])
+        try verify(.motionSyncSpeed(24), [0x81, 0x0A, 0x11, 0x14, 0x18, 0xFF])
+        let plan = PresetTransition(speed: 7, motionSync: true, recall: 4)
+        XCTAssertEqual(plan.commands(for: .pt12xSdiWhG2), [
+            .motionSyncSpeed(7), .motionSync(true), .presetSpeed(7), .preset(.recall, 4),
+        ])
+        XCTAssertEqual(plan.commands(for: .autoGeneric), [.preset(.recall, 4)])
+        XCTAssertEqual(PresetTransition.autofocusRestore, [.focus(.unlock), .focus(.automatic)])
+    }
+
+    func testCombinedRepliesAndReservedG2Presets() throws {
+        let combined = Data([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF, 0x90, 0x60, 0x03, 0xFF])
+        XCTAssertEqual(VISCA.responses(in: combined, hasHeader: false).map(\.response), [
+            .acknowledgement(socket: 1), .completion(socket: 1), .error(socket: 0, code: 0x03),
+        ])
+        let pt12x = CameraConfiguration()
+        XCTAssertEqual(pt12x.generation, .pt12xSdiWhG2)
+        XCTAssertThrowsError(try CameraCommand.preset(.recall, 90).prepared(for: pt12x)) { error in
+            guard let camera = error as? CameraError, case .reservedPreset(let reason) = camera else {
+                return XCTFail("Expected a reserved-preset error, got \(error)")
+            }
+            XCTAssertTrue(reason.contains("Home"))
+        }
+        for reserved in [91, 94, 95, 96, 99] {
+            XCTAssertThrowsError(try CameraCommand.preset(.recall, reserved).prepared(for: pt12x))
+        }
+        XCTAssertEqual(try CameraCommand.preset(.recall, 89).prepared(for: pt12x), .preset(.recall, 89))
+        XCTAssertEqual(try CameraCommand.preset(.recall, 100).prepared(for: pt12x), .preset(.recall, 100))
+        XCTAssertEqual(try CameraCommand.preset(.recall, 254).prepared(for: pt12x), .preset(.recall, 254))
+        XCTAssertEqual(VISCA.nearestUsablePreset(90, limit: 254, generation: .pt12xSdiWhG2, towardHigher: true), 100)
+        XCTAssertEqual(VISCA.nearestUsablePreset(95, limit: 254, generation: .pt12xSdiWhG2, towardHigher: false), 89)
+        XCTAssertNil(VISCA.reservedPreset(8, generation: .pt12xSdiWhG2))
+        XCTAssertNil(VISCA.reservedPreset(90, generation: .autoGeneric))
+    }
 }

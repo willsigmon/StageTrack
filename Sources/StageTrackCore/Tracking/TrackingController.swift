@@ -80,15 +80,21 @@ public struct TrackingController {
 
         let recovering = lostSince != nil
         lostSince = nil
+        let anchorChanged = previous?.anchor != chosen.anchor && previous != nil
         remember(chosen, at: time)
         let alpha = 1 - pow(s.smoothing, dt * 30)
-        let box = smooth(chosen.box, alpha: recovering ? 1 : alpha)
+        // A face that disappears is replaced by the top of the body. Those
+        // two boxes are both the head, but a raw swap still ticks the servo.
+        // Glide across the change; same-source frames keep the normal filter.
+        let gentle = anchorChanged && !recovering
+        let blend = gentle ? min(alpha, 1 - exp(-dt / 0.22)) : (recovering ? 1 : alpha)
+        let box = smooth(chosen.box, alpha: blend)
         filtered = box
         guard driving else { return output(.following, target: box) }
         let x = pan.step(error: box.midX - s.deadzone.midX, radius: s.deadzoneX / 2, dt: dt,
                          limit: s.maxPan, sensitivity: s.sensitivity, exponent: tuning.speedExponent,
                          brakeFraction: tuning.brakeFraction)
-        let y = tilt.step(error: s.deadzone.midY - box.midY, radius: s.deadzoneY / 2, dt: dt,
+        let y = tilt.step(error: s.verticalAim(forTarget: box) - box.midY, radius: s.deadzoneY / 2, dt: dt,
                           limit: s.maxTilt, sensitivity: s.sensitivity, exponent: tuning.speedExponent,
                           brakeFraction: tuning.brakeFraction)
         let command = gate.offer(Velocity(pan: x, tilt: y), at: time, rate: s.commandHz)

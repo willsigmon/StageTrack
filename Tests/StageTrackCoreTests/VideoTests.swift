@@ -26,10 +26,10 @@ final class VideoTests: XCTestCase {
         let (frame, people) = try await source.render(at: 0, pose: CameraPose(), upperBodyOnly: true)
         let subject = try XCTUnwrap(people.first)
         let px = Int(subject.box.midX * 960) - 6
-        let head = try pixel(frame, x: px, y: Int(subject.box.minY * 540) + 15)
+        let crown = try pixel(frame, x: px, y: Int(subject.box.minY * 540) + 15)
         let reflection = try pixel(frame, x: px, y: 540 - Int(subject.box.minY * 540) - 15)
-        XCTAssertLessThan(head[1], 40, "Head must be inside the top-left-origin detection")
-        XCTAssertGreaterThan(reflection[1], head[1])
+        XCTAssertLessThan(crown[1], 40, "Head must be inside the top-left-origin detection")
+        XCTAssertGreaterThan(reflection[1], crown[1])
         let pose = CameraPose(pan: 0.1, tilt: 0.04, zoom: 1.1)
         let (_, moved) = try await source.render(at: 0, pose: pose, upperBodyOnly: true)
         let movedSubject = try XCTUnwrap(moved.first)
@@ -39,6 +39,11 @@ final class VideoTests: XCTestCase {
         let fullSubject = try XCTUnwrap(full.first)
         XCTAssertGreaterThan(fullSubject.box.height, subject.box.height)
         XCTAssertNotEqual(fullSubject.box.midX, subject.box.midX)
+        let (_, headPeople) = try await source.render(at: 0, pose: CameraPose(), framing: .head)
+        let headSubject = try XCTUnwrap(headPeople.first)
+        XCTAssertEqual(headSubject.anchor, .face)
+        XCTAssertLessThan(headSubject.box.midY, subject.box.midY)
+        XCTAssertLessThan(headSubject.box.height, subject.box.height)
     }
 
     func testVisionBothModesOnActualPixelBuffer() async throws {
@@ -58,6 +63,13 @@ final class VideoTests: XCTestCase {
                 XCTAssertTrue((0...1).contains(person.center.y))
             }
         }
+        let headPass = try await detector.analyze(frame, framing: .head)
+        XCTAssertEqual(headPass.image.width, 960)
+        for person in headPass.people {
+            XCTAssertTrue((0...1).contains(person.center.x))
+            XCTAssertTrue((0...1).contains(person.center.y))
+            XCTAssertLessThan(person.box.height, 0.5)
+        }
     }
 
     func testBackoffCapAndStableReset() throws {
@@ -69,6 +81,11 @@ final class VideoTests: XCTestCase {
         XCTAssertThrowsError(try FFmpegVideoSource(url: url, executable: nil)) {
             XCTAssertEqual($0 as? VideoError, .missingFFmpeg)
         }
+        let missing = try XCTUnwrap(VideoError.missingFFmpeg.errorDescription)
+        XCTAssertTrue(missing.contains("brew install ffmpeg"))
+        XCTAssertFalse(missing.contains("/opt/homebrew/bin/ffmpeg"))
+        let launch = try XCTUnwrap(VideoError.decoderLaunch.errorDescription)
+        XCTAssertTrue(launch.contains("brew reinstall ffmpeg"))
     }
 
     func testDecoderLaunchFailureExitsWithoutRetryLoop() async throws {

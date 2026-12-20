@@ -17,6 +17,15 @@ public enum CameraGeneration: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// Preset recall speed and Motion Sync are G2 commands. Other profiles
+    /// recall the preset without those packets.
+    public var usesG2PresetMotion: Bool {
+        switch self {
+        case .pt12xSdiWhG2, .ptzOpticsG2: return true
+        case .autoGeneric, .ptzOpticsG3Move: return false
+        }
+    }
+
     /// Commissioning starting points. The PT12X values match that camera's
     /// Gen 2 manual; they are not a measured motor curve.
     public var defaults: CameraProfile {
@@ -138,6 +147,13 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
     public var viscaAddress = 1
     /// Reverse outgoing pan and tilt. Does not flip the camera picture.
     public var invertPanTilt = false
+    /// 1 slow … 24 fast. Fresh installs use a calm church-broadcast speed.
+    public var presetSpeed = 7
+    /// On for G2 so pan, tilt and zoom arrive together. The speed above is
+    /// also written as the Motion Sync cap, which otherwise overrides this.
+    public var motionSync = true
+    /// Presets stored in manual focus turn autofocus off when recalled.
+    public var keepAutofocus = true
 
     public init() {}
 
@@ -228,6 +244,7 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         var safe = self
         if !Self.validHost(host) { safe.host = "" }
         safe.viscaAddress = min(7, max(1, viscaAddress))
+        safe.presetSpeed = min(24, max(1, presetSpeed))
         if let url = URLComponents(string: customURL), url.scheme?.lowercased() == "rtsp",
            url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil {
             return safe
@@ -239,6 +256,7 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case generation, host, transport, port, udpHeader, httpPort, useCGIForPresets
         case stream, customURL, rtspPort, viscaAddress, invertPanTilt
+        case presetSpeed, motionSync, keepAutofocus
     }
 
     public init(from decoder: Decoder) throws {
@@ -258,6 +276,10 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         rtspPort = try container.decodeIfPresent(Int.self, forKey: .rtspPort) ?? profile.rtspPort
         viscaAddress = try container.decodeIfPresent(Int.self, forKey: .viscaAddress) ?? 1
         invertPanTilt = try container.decodeIfPresent(Bool.self, forKey: .invertPanTilt) ?? false
+        presetSpeed = min(24, max(1, try container.decodeIfPresent(Int.self, forKey: .presetSpeed) ?? 7))
+        let g2Motion = generation == .pt12xSdiWhG2 || generation == .ptzOpticsG2
+        motionSync = try container.decodeIfPresent(Bool.self, forKey: .motionSync) ?? g2Motion
+        keepAutofocus = try container.decodeIfPresent(Bool.self, forKey: .keepAutofocus) ?? (generation == .pt12xSdiWhG2)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -274,5 +296,8 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         try container.encode(rtspPort, forKey: .rtspPort)
         try container.encode(viscaAddress, forKey: .viscaAddress)
         try container.encode(invertPanTilt, forKey: .invertPanTilt)
+        try container.encode(presetSpeed, forKey: .presetSpeed)
+        try container.encode(motionSync, forKey: .motionSync)
+        try container.encode(keepAutofocus, forKey: .keepAutofocus)
     }
 }
