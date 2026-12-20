@@ -49,7 +49,8 @@ The native [console](Sources/StageTrackApp/ConsoleView.swift) opens at 1300 × 8
 
 ## What makes this a camera tool
 
-- The eight arrows surround Home like a physical PTZ controller. Hold means move; releasing, dragging away or losing the window ends that move. There are no ornamental direction keys.
+- The eight arrows surround Home like a physical PTZ controller. Hold means move; releasing, dragging away or losing the window ends that move. There are no ornamental direction keys. Focus lock and unlock live in that same Focus menu.
+- The camera page leads with the PT12X-SDI-WH-G2. **Test camera** checks HTTP device info and a VISCA position without moving the camera or opening RTSP. **Invert pan and tilt** reverses commands for a ceiling mount whose picture is already flipped in the camera menu. It does not flip the image ProPresenter is streaming.
 - White corners mean a candidate. Mint brackets, crosshair and **Locked** or **Auto** mark the tracked subject. A dashed warm rectangle marks the no-motion region. Editing the stage suppresses competing guides and makes **Done editing** primary.
 - The simulator draws a lecturer, stage lights, lectern and front row. The same camera transform projects both the image and the speaker's hit box. The nine preset labels and commanded speeds are controls and measurements, not dashboard decoration.
 

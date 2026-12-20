@@ -111,20 +111,27 @@ private struct TrackingInspector: View {
             Toggle("Recall wide preset", isOn: tuning.fallbackEnabled)
                 .help("Return to a known wide shot only after the hold expires")
             if console.settings.tracking.fallbackEnabled {
-                Stepper(value: tuning.fallbackPreset, in: 0...89) {
+                Stepper(value: tuning.fallbackPreset, in: 0...console.draft.generation.defaults.maxPreset) {
                     let index = console.settings.tracking.fallbackPreset
-                    let labels = console.settings.presetLabels
-                    let name = (1...9).contains(index) ? labels[index - 1] : "Wide"
-                    LabeledContent("Fallback", value: "\(index)  \(name)")
+                    LabeledContent("Fallback", value: "\(index)  \(fallbackName(index))")
                 }
             }
         }
         SectionLine()
         Button("Reset tracking settings") {
             console.pause()
-            console.settings.tracking = TrackingSettings()
+            console.settings.tracking = console.draft.generation.defaults.recommendedTracking
         }
         .buttonStyle(.link)
+        .help("Restore this camera profile's stage-tracking starting point")
+    }
+
+    private func fallbackName(_ index: Int) -> String {
+        let labels = console.settings.presetLabels
+        if (1...9).contains(index), labels.indices.contains(index - 1) {
+            return labels[index - 1]
+        }
+        return "Preset \(index)"
     }
 
     private func integer(_ input: Binding<Int>) -> Binding<Double> {
@@ -155,7 +162,7 @@ private struct ZoneInspector: View {
             Adjustment("Top", value: edge(\.top, 0...max(0, zone.bottom - 0.05)), range: 0...1)
             Adjustment("Bottom", value: edge(\.bottom, min(1, zone.top + 0.05)...1), range: 0...1)
             Button("Reset stage zone") {
-                console.settings.zone = StageZone()
+                console.settings.zone = console.draft.generation.defaults.recommendedZone
                 console.settings.overlays.zone = true
             }
             .buttonStyle(.link)

@@ -15,6 +15,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/StageTrack.icons
 install -m 755 "$bin/StageTrack" "$app/Contents/MacOS/StageTrack"
 install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
+version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
+build="$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")"
+if [[ "$version" != "0.2.0" || "$build" != "2" ]]; then
+    echo "Expected StageTrack 0.2.0 (build 2), found ${version} (${build})" >&2
+    exit 1
+fi
 swift scripts/make-icon.swift "$work/StageTrack.iconset"
 iconutil -c icns "$work/StageTrack.iconset" -o "$app/Contents/Resources/StageTrack.icns"
 codesign --force --sign - --timestamp=none "$app"
@@ -33,4 +39,4 @@ if ! mv "$app" "$dest"; then
     if [[ -d "$work/previous.app" ]]; then mv "$work/previous.app" "$dest"; fi
     exit 1
 fi
-printf 'Built %s\n' "$dest"
+printf 'Built %s (%s build %s)\n' "$dest" "$version" "$build"

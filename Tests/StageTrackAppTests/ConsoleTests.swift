@@ -35,6 +35,10 @@ final class ConsoleTests: XCTestCase {
         XCTAssertLessThan(console.velocity.pan, 0)
         console.endManual()
         XCTAssertEqual(console.velocity, .stopped)
+        XCTAssertFalse(console.tracking)
+        console.accept(frame)
+        XCTAssertFalse(console.tracking)
+        XCTAssertEqual(console.velocity, .stopped)
         console.toggleTracking()
         console.beginManual(.zoom(.wide))
         XCTAssertFalse(console.tracking)
@@ -287,13 +291,19 @@ final class ConsoleTests: XCTestCase {
     }
 
     func testVISCATimeoutCopyMatchesTransport() {
-        let udp = OperatorConsole.viscaTimeoutMessage(transport: .udp)
-        let tcp = OperatorConsole.viscaTimeoutMessage(transport: .tcp)
-        XCTAssertEqual(udp, "No reply. Check the port and UDP framing.")
-        XCTAssertEqual(tcp, "No reply. Check the port and connection.")
-        XCTAssertTrue(udp.contains("UDP framing"))
+        var udpCamera = CameraConfiguration()
+        udpCamera.select(.udp)
+        let udp = OperatorConsole.viscaTimeoutMessage(for: udpCamera)
+        let tcp = OperatorConsole.viscaTimeoutMessage(for: CameraConfiguration())
+        XCTAssertTrue(udp.contains("1259"))
+        XCTAssertTrue(udp.localizedCaseInsensitiveContains("header"))
+        XCTAssertTrue(tcp.contains("5678"))
         XCTAssertFalse(tcp.localizedCaseInsensitiveContains("udp"))
         XCTAssertFalse(tcp.localizedCaseInsensitiveContains("framing"))
+        var generic = CameraConfiguration()
+        generic.select(.autoGeneric)
+        XCTAssertEqual(OperatorConsole.viscaTimeoutMessage(for: generic),
+                       "No VISCA reply. Check the UDP port and framing.")
     }
 
     @MainActor
@@ -307,6 +317,38 @@ final class ConsoleTests: XCTestCase {
         console.useAsWideFallback(2)
         XCTAssertEqual(console.settings.tracking.fallbackPreset, 2)
         XCTAssertTrue(console.settings.tracking.fallbackEnabled)
+    }
+
+    @MainActor
+    func testPT12XMenuKeepsCustomTuningAndCeilingInvert() {
+        let console = OperatorConsole(store: nil)
+        XCTAssertEqual(console.draft.generation, .pt12xSdiWhG2)
+        XCTAssertEqual(console.settings.camera.transport, .tcp)
+        XCTAssertEqual(console.settings.camera.port, 5678)
+        XCTAssertFalse(console.settings.tracking.fallbackEnabled)
+        console.useAsWideFallback(200)
+        XCTAssertEqual(console.settings.tracking.fallbackPreset, 200)
+        XCTAssertFalse(console.settings.tracking.fallbackEnabled)
+        console.settings.tracking.maxPan = 3
+        console.selectGeneration(.autoGeneric)
+        XCTAssertEqual(console.settings.camera.generation, .autoGeneric)
+        XCTAssertEqual(console.settings.camera.transport, .udp)
+        XCTAssertEqual(console.settings.camera.port, 1259)
+        XCTAssertTrue(console.settings.camera.udpHeader)
+        XCTAssertEqual(console.settings.tracking.maxPan, 3)
+        XCTAssertEqual(console.settings.tracking.fallbackPreset, 89)
+        XCTAssertEqual(console.settings.zone, StageZone())
+        console.setInvertPanTilt(true)
+        XCTAssertTrue(console.draft.invertPanTilt)
+        XCTAssertTrue(console.settings.camera.invertPanTilt)
+        console.selectGeneration(.pt12xSdiWhG2)
+        XCTAssertEqual(console.settings.camera.transport, .tcp)
+        XCTAssertEqual(console.settings.camera.port, 5678)
+        XCTAssertFalse(console.settings.camera.udpHeader)
+        XCTAssertTrue(console.settings.camera.invertPanTilt)
+        XCTAssertEqual(console.settings.tracking.maxPan, 3)
+        XCTAssertEqual(console.draft.generation.defaults.mainPath, "/1")
+        XCTAssertEqual(console.draft.generation.defaults.subPath, "/2")
     }
 
     func testStopControlNameIsStopPTZ() throws {

@@ -57,6 +57,8 @@ final class TrackingTests: XCTestCase {
         XCTAssertGreaterThan(settled(0.85, 1).pan, settled(0.65, 1).pan)
         XCTAssertGreaterThan(settled(0.72, 1.6).pan, settled(0.72, 0.7).pan)
         XCTAssertLessThan(settled(0.72, 1, profile: .ptzOpticsG2).pan, settled(0.72, 1).pan)
+        XCTAssertLessThan(settled(0.72, 1, profile: .pt12xSdiWhG2).pan,
+                          settled(0.72, 1, profile: .ptzOpticsG2).pan)
         XCTAssertEqual(settled(0.87, 2.4), Velocity(pan: 18, tilt: 4))
         XCTAssertLessThan(settled(0.2, 1).pan, 0)
     }
@@ -192,6 +194,59 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(s.validated.deadzone.minY, 0, accuracy: 1e-8)
         s.headroom = -0.25
         XCTAssertEqual(s.validated.deadzone.maxY, 1, accuracy: 1e-8)
+    }
+
+    func testPT12XBrakeReleasesSoonerThanTheGenericServo() {
+        let brake = CameraGeneration.pt12xSdiWhG2.defaults.brakeFraction
+        XCTAssertGreaterThan(brake, 0.72)
+        var gentle = AxisServo()
+        var generic = AxisServo()
+        func gentleStep(_ error: Double) -> Int {
+            gentle.step(error: error, radius: 0.10, dt: 0.1, limit: 12,
+                        sensitivity: 1, exponent: 1, brakeFraction: brake)
+        }
+        func genericStep(_ error: Double) -> Int {
+            generic.step(error: error, radius: 0.10, dt: 0.1, limit: 12, sensitivity: 1, exponent: 1)
+        }
+        XCTAssertEqual(gentleStep(0.09), 0)
+        XCTAssertGreaterThan(gentleStep(0.11), 0)
+        XCTAssertGreaterThan(gentleStep(0.09), 0)
+        XCTAssertEqual(gentleStep(0.08), 0)
+        XCTAssertEqual(gentleStep(0.09), 0)
+        XCTAssertGreaterThan(genericStep(0.11), 0)
+        XCTAssertGreaterThan(genericStep(0.09), 0)
+        XCTAssertGreaterThan(genericStep(0.08), 0)
+    }
+
+    func testPT12XStageWalkIgnoresSwayAndTheFrontRow() {
+        let tuning = TrackingSettings.pt12xStageWalk
+        let zone = StageZone.pt12xStage
+        let profile = CameraGeneration.pt12xSdiWhG2
+        var tracker = TrackingController()
+        for i in 0..<180 {
+            let sway = sin(Double(i) / 8) * 0.04
+            let out = tracker.update(people: [person(0.5 + sway, 0.46)],
+                                     at: Double(i) / 30, settings: tuning, zone: zone, profile: profile)
+            XCTAssertNil(out.command)
+            XCTAssertEqual(out.velocity, .stopped)
+            XCTAssertEqual(out.phase, .following)
+        }
+        let frontRow = person(0.5, 0.92, width: 0.2, height: 0.24)
+        XCTAssertFalse(zone.includes(frontRow))
+        let held = tracker.update(people: [frontRow], at: 8, settings: tuning, zone: zone, profile: profile)
+        XCTAssertEqual(held.phase, .holding)
+        XCTAssertEqual(held.velocity, .stopped)
+        var walk = TrackingController()
+        var fastest = 0
+        for i in 0..<40 {
+            let out = walk.update(people: [person(0.78, 0.46)], at: Double(i) / 20,
+                                  settings: tuning, zone: zone, profile: profile)
+            fastest = max(fastest, out.velocity.pan)
+            XCTAssertLessThanOrEqual(abs(out.velocity.pan), tuning.maxPan)
+            XCTAssertLessThanOrEqual(abs(out.velocity.tilt), tuning.maxTilt)
+        }
+        XCTAssertGreaterThan(fastest, 0)
+        XCTAssertLessThanOrEqual(fastest, 6)
     }
 
     func testWideFallbackAssignmentDoesNotEnableRecall() {

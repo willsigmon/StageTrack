@@ -36,8 +36,11 @@ final class ConfigurationTests: XCTestCase {
     func testCameraProfilesPortsPathsAndCustomStream() throws {
         var config = CameraConfiguration()
         config.host = "10.0.0.15"
-        XCTAssertEqual(config.port, 1259)
-        XCTAssertTrue(config.udpHeader)
+        XCTAssertEqual(config.generation, .pt12xSdiWhG2)
+        XCTAssertEqual(config.transport, .tcp)
+        XCTAssertEqual(config.port, 5678)
+        XCTAssertFalse(config.udpHeader)
+        XCTAssertEqual(config.viscaAddress, 1)
         XCTAssertEqual(try config.streamURL().absoluteString, "rtsp://10.0.0.15:554/2")
         config.select(.tcp)
         XCTAssertEqual(config.port, 5678)
@@ -153,6 +156,133 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: store.url, encoding: .utf8).contains("private"))
         try Data("invalid".utf8).write(to: store.url)
         XCTAssertThrowsError(try store.load())
+    }
+
+    func testPT12XProfileIsTheFreshInstallDefault() {
+        let fresh = AppSettings()
+        let profile = CameraGeneration.pt12xSdiWhG2.defaults
+        XCTAssertEqual(fresh.camera.generation, .pt12xSdiWhG2)
+        XCTAssertEqual(fresh.camera.transport, .tcp)
+        XCTAssertEqual(fresh.camera.port, profile.tcpPort)
+        XCTAssertEqual(fresh.camera.port, 5678)
+        XCTAssertEqual(profile.udpPort, 1259)
+        XCTAssertEqual(profile.rtspPort, 554)
+        XCTAssertEqual(profile.mainPath, "/1")
+        XCTAssertEqual(profile.subPath, "/2")
+        XCTAssertFalse(fresh.camera.udpHeader)
+        XCTAssertFalse(profile.udpHeader)
+        XCTAssertEqual(profile.preferredTransport, .tcp)
+        XCTAssertEqual(profile.maxPreset, 254)
+        XCTAssertEqual(fresh.camera.viscaAddress, 1)
+        XCTAssertFalse(fresh.camera.invertPanTilt)
+        XCTAssertEqual(fresh.camera.stream, .sub)
+        XCTAssertEqual(fresh.tracking, profile.recommendedTracking)
+        XCTAssertEqual(fresh.tracking, .pt12xStageWalk)
+        XCTAssertEqual(fresh.zone, .pt12xStage)
+        XCTAssertFalse(fresh.tracking.fallbackEnabled)
+        XCTAssertEqual(fresh.tracking.fallbackPreset, 1)
+        XCTAssertGreaterThan(fresh.tracking.deadzoneX, 0.14)
+        XCTAssertLessThan(fresh.tracking.maxPan, 12)
+        XCTAssertEqual(CameraGeneration.autoGeneric.defaults.maxPreset, 89)
+        XCTAssertEqual(CameraGeneration.ptzOpticsG2.defaults.maxPreset, 89)
+        XCTAssertEqual(CameraGeneration.ptzOpticsG3Move.defaults.maxPreset, 89)
+        XCTAssertEqual(CameraGeneration.ptzOpticsG3Move.defaults.onePush, .snap)
+        XCTAssertTrue(CameraGeneration.ptzOpticsG2.defaults.udpHeader)
+        XCTAssertEqual(CameraGeneration.ptzOpticsG2.defaults.preferredTransport, .udp)
+        XCTAssertGreaterThan(profile.brakeFraction, CameraGeneration.autoGeneric.defaults.brakeFraction)
+        XCTAssertGreaterThan(profile.speedExponent, CameraGeneration.ptzOpticsG2.defaults.speedExponent)
+    }
+
+    func testLegacySettingsKeepTheirProfileAndGainPT12XFields() throws {
+        let legacy = """
+        {"camera":{"customURL":"","generation":"autoGeneric","host":"192.168.1.50","httpPort":80,"port":1259,"rtspPort":554,"stream":"sub","transport":"udp","udpHeader":true,"useCGIForPresets":false},"overlays":{"deadzone":true,"people":true,"target":true,"telemetry":true,"zone":true},"presetLabels":["Wide","Center","Left","Right","Close","Left mid","Right mid","High","Low"],"tracking":{"commandHz":18,"deadzoneX":0.14,"deadzoneY":0.12,"fallbackEnabled":false,"fallbackPreset":1,"headroom":0.06,"lostHold":2.5,"maxPan":12,"maxTilt":8,"sensitivity":1,"smoothing":0.76,"upperBodyOnly":true},"zone":{"bottom":0.88,"left":0.075,"right":0.925,"top":0.1}}
+        """
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let directory = root.appending(path: ".build/settings-legacy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = SettingsStore(url: directory.appending(path: "settings.json"))
+        try Data(legacy.utf8).write(to: store.url)
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.camera.generation, .autoGeneric)
+        XCTAssertEqual(loaded.camera.transport, .udp)
+        XCTAssertEqual(loaded.camera.port, 1259)
+        XCTAssertTrue(loaded.camera.udpHeader)
+        XCTAssertEqual(loaded.camera.host, "192.168.1.50")
+        XCTAssertEqual(loaded.camera.viscaAddress, 1)
+        XCTAssertFalse(loaded.camera.invertPanTilt)
+        XCTAssertEqual(loaded.tracking.maxPan, 12)
+        XCTAssertEqual(loaded.tracking.deadzoneX, 0.14, accuracy: 0.0001)
+        XCTAssertEqual(loaded.tracking.lostHold, 2.5, accuracy: 0.0001)
+        XCTAssertNotEqual(loaded.tracking, .pt12xStageWalk)
+        XCTAssertEqual(loaded.zone.left, 0.075, accuracy: 0.0001)
+        XCTAssertEqual(loaded.zone.bottom, 0.88, accuracy: 0.0001)
+        XCTAssertNotEqual(loaded.zone, .pt12xStage)
+        try store.save(loaded)
+        let again = try store.load()
+        XCTAssertEqual(again.camera.generation, .autoGeneric)
+        XCTAssertEqual(again.tracking.maxPan, 12)
+        XCTAssertFalse(try String(contentsOf: store.url, encoding: .utf8).contains("pt12xSdiWhG2"))
+
+        let bare = try JSONDecoder().decode(CameraConfiguration.self, from: Data("{}".utf8))
+        XCTAssertEqual(bare.generation, .pt12xSdiWhG2)
+        XCTAssertEqual(bare.transport, .tcp)
+        XCTAssertEqual(bare.port, 5678)
+        XCTAssertFalse(bare.udpHeader)
+        let g3 = try JSONDecoder().decode(CameraConfiguration.self, from: Data(#"{"generation":"ptzOpticsG3Move"}"#.utf8))
+        XCTAssertEqual(g3.generation, .ptzOpticsG3Move)
+        XCTAssertEqual(g3.transport, .udp)
+        XCTAssertEqual(g3.port, 1259)
+        XCTAssertTrue(g3.udpHeader)
+        XCTAssertEqual(g3.generation.defaults.onePush, .snap)
+    }
+
+    func testProfileSwitchAdoptsPT12XTransportOnlyWhenUntouched() throws {
+        var stock = CameraConfiguration()
+        stock.select(.ptzOpticsG2)
+        XCTAssertEqual(stock.transport, .udp)
+        XCTAssertEqual(stock.port, 1259)
+        XCTAssertTrue(stock.udpHeader)
+        stock.select(.pt12xSdiWhG2)
+        XCTAssertEqual(stock.transport, .tcp)
+        XCTAssertEqual(stock.port, 5678)
+        XCTAssertFalse(stock.udpHeader)
+
+        var custom = CameraConfiguration()
+        custom.port = 52381
+        custom.udpHeader = true
+        custom.select(.autoGeneric)
+        XCTAssertEqual(custom.transport, .tcp)
+        XCTAssertEqual(custom.port, 52381)
+        XCTAssertTrue(custom.udpHeader)
+
+        var pt12x = CameraConfiguration()
+        XCTAssertEqual(try CGICommand.recall(254).url(host: "10.1.2.3", maxPreset: pt12x.presetLimit).absoluteString,
+                       "http://10.1.2.3/cgi-bin/ptzctrl.cgi?ptzcmd&poscall&254")
+        XCTAssertThrowsError(try CGICommand.store(255).url(host: "10.1.2.3", maxPreset: pt12x.presetLimit))
+        XCTAssertEqual(try CameraCommand.preset(.recall, 254).prepared(for: pt12x), .preset(.recall, 254))
+        XCTAssertThrowsError(try CameraCommand.preset(.recall, 90).prepared(for: {
+            var generic = CameraConfiguration()
+            generic.select(.autoGeneric)
+            return generic
+        }()))
+        pt12x.invertPanTilt = true
+        XCTAssertEqual(try CameraCommand.drive(Velocity(pan: 4, tilt: -3)).prepared(for: pt12x),
+                       .drive(Velocity(pan: -4, tilt: 3)))
+        XCTAssertEqual(try CameraCommand.zoom(.tele, speed: 2).prepared(for: pt12x), .zoom(.tele, speed: 2))
+        XCTAssertEqual(try CameraCommand.home.prepared(for: pt12x), .home)
+        XCTAssertEqual(try CameraCommand.focus(.lock).prepared(for: pt12x), .focus(.lock))
+        let timedOut = CameraProbe.describe(.timedOut, configuration: CameraConfiguration())
+        XCTAssertTrue(timedOut.contains("5678"))
+        XCTAssertFalse(timedOut.localizedCaseInsensitiveContains("udp"))
+        XCTAssertFalse(timedOut.localizedCaseInsensitiveContains("password"))
+        var wide = TrackingSettings.pt12xStageWalk
+        wide.useAsWideFallback(200, limit: 254)
+        XCTAssertEqual(wide.fallbackPreset, 200)
+        XCTAssertFalse(wide.fallbackEnabled)
+        XCTAssertEqual(wide.clamped(toPreset: 254).fallbackPreset, 200)
+        XCTAssertEqual(wide.clamped(toPreset: 89).fallbackPreset, 89)
     }
 }
 

@@ -42,7 +42,11 @@ final class OperatorConsole {
     }
     var draft: CameraConfiguration {
         didSet {
-            if oldValue.host != draft.host || oldValue.httpPort != draft.httpPort { info = "" }
+            if oldValue.host != draft.host || oldValue.httpPort != draft.httpPort ||
+                oldValue.generation != draft.generation || oldValue.transport != draft.transport ||
+                oldValue.port != draft.port {
+                info = ""
+            }
             // Never carry a hidden login to a newly entered camera.
             if oldValue.streamHost != draft.streamHost { login = StreamLogin() }
         }
@@ -554,7 +558,15 @@ extension OperatorConsole {
         guard canControl else { return }
         pause()
         let focus = mode == .onePush ? settings.camera.generation.defaults.onePush : mode
-        if issue(.focus(focus)) { notify("Focus command sent") }
+        let note: String
+        switch focus {
+        case .lock: note = "Focus lock sent"
+        case .unlock: note = "Focus unlock sent"
+        case .automatic: note = "Auto focus sent"
+        case .manual: note = "Manual focus sent"
+        case .onePush, .snap: note = "One-push focus sent"
+        }
+        if issue(.focus(focus)) { notify(note) }
     }
 
     func choosePreset(_ id: Int) {
@@ -576,7 +588,7 @@ extension OperatorConsole {
 
     /// Menu action for "Use as wide fallback". Assigns the slot only.
     func useAsWideFallback(_ id: Int) {
-        settings.tracking.useAsWideFallback(id)
+        settings.tracking.useAsWideFallback(id, limit: settings.camera.presetLimit)
     }
 
     func clearPreset(_ id: Int) {
@@ -595,7 +607,8 @@ extension OperatorConsole {
     @discardableResult
     private func issue(_ command: CameraCommand) -> Bool {
         do {
-            try controller.send(command)
+            let wire = try command.prepared(for: settings.camera)
+            try controller.send(wire)
             if case .drive(let value) = command {
                 velocity = value
                 if value != .stopped { selectedPreset = nil }
@@ -618,13 +631,38 @@ extension OperatorConsole {
 // MARK: - A ready socket does not prove the camera is listening.
 
 extension OperatorConsole {
-    nonisolated static func viscaTimeoutMessage(transport: VISCATransport) -> String {
-        switch transport {
-        case .udp:
-            return "No reply. Check the port and UDP framing."
-        case .tcp:
-            return "No reply. Check the port and connection."
+    nonisolated static func viscaTimeoutMessage(for configuration: CameraConfiguration) -> String {
+        CameraProbe.timeoutMessage(configuration)
+    }
+
+    /// Adopt a profile's transport defaults, and its stage tuning when the
+    /// operator has not edited the previous profile's recommendation.
+    func selectGeneration(_ generation: CameraGeneration) {
+        guard generation != draft.generation else { return }
+        if tracking || locked || manual != nil { pause() }
+        let previous = draft.generation.defaults
+        draft.select(generation)
+        let next = generation.defaults
+        var updated = settings
+        updated.camera.generation = draft.generation
+        updated.camera.transport = draft.transport
+        updated.camera.port = draft.port
+        updated.camera.udpHeader = draft.udpHeader
+        updated.camera.rtspPort = draft.rtspPort
+        if updated.tracking == previous.recommendedTracking {
+            updated.tracking = next.recommendedTracking
+        } else if updated.tracking.fallbackPreset > next.maxPreset {
+            updated.tracking.fallbackPreset = next.maxPreset
         }
+        if updated.zone == previous.recommendedZone {
+            updated.zone = next.recommendedZone
+        }
+        settings = updated
+    }
+
+    func setInvertPanTilt(_ enabled: Bool) {
+        draft.invertPanTilt = enabled
+        settings.camera.invertPanTilt = enabled
     }
 
     private func controlEvent(_ event: ControlEvent) {
@@ -635,7 +673,7 @@ extension OperatorConsole {
             confirmation = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, let self, !self.controlReady else { return }
-                self.controlStatus = Self.viscaTimeoutMessage(transport: self.settings.camera.transport)
+                self.controlStatus = Self.viscaTimeoutMessage(for: self.settings.camera)
             }
         case .stopUnconfirmed:
             pause()
@@ -645,7 +683,7 @@ extension OperatorConsole {
             controlReady = false
             controlStatus = "VISCA disconnected"
             pause()
-            showWarning("Control lost. Verify that motion stopped at the camera. \(reason)")
+            showWarning("Control lost. Tracking stays paused. Verify that motion stopped at the camera. \(reason)")
         case .reply(let response):
             lastReplyTime = now
             probeTime = nil
@@ -692,24 +730,44 @@ extension OperatorConsole {
         issue(.inquiry(.zoom))
     }
 
-    func probeInfo() async {
+    func testConnection() async {
         guard !probing else { return }
         probing = true
         info = ""
         defer { probing = false }
         let camera = draft
+        guard CameraConfiguration.validHost(camera.host) else {
+            info = CameraError.invalidAddress.localizedDescription
+            return
+        }
+        if !simulator && controlReady {
+            let http = await httpLine(camera)
+            guard camera == draft else { return }
+            info = "VISCA is already connected. Use Read position to confirm it without opening a second session. \(http)"
+            return
+        }
+        async let control = CameraProbe.inquire(camera)
+        async let http = httpLine(camera)
+        let (controlResult, httpResult) = await (control, http)
+        guard camera == draft else { return }
+        info = CameraProbe.describe(controlResult, configuration: camera) + " " + httpResult
+    }
+
+    private func httpLine(_ camera: CameraConfiguration) async -> String {
         do {
-            let result = try await CameraCGI(host: camera.host, port: camera.httpPort).deviceInfo()
-            if camera == draft { info = result }
+            let result = try await CameraCGI(
+                host: camera.host, port: camera.httpPort, maxPreset: camera.presetLimit
+            ).deviceInfo()
+            return "HTTP: \(result)."
         } catch {
-            info = "No camera info. Check the HTTP port and model support."
+            return "No HTTP device info on port \(camera.httpPort). VISCA can still work."
         }
     }
 
     private func sendCGI(_ command: CGICommand, message: String) {
         guard !sendingCGI else { return }
         let config = settings.camera
-        let client = CameraCGI(host: config.host, port: config.httpPort)
+        let client = CameraCGI(host: config.host, port: config.httpPort, maxPreset: config.presetLimit)
         let id = sourceID
         // Even after a heartbeat timeout the socket can still have a stop
         // queued for retry. CGI must not overtake that stop.

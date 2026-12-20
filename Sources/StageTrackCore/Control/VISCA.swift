@@ -9,7 +9,7 @@ public enum PresetAction: UInt8, Sendable {
 }
 
 public enum FocusMode: Sendable {
-    case automatic, manual, onePush, snap
+    case automatic, manual, onePush, snap, lock, unlock
 }
 
 public enum ZoomDirection: Sendable {
@@ -50,13 +50,13 @@ public enum CameraCommand: Equatable, Sendable {
 }
 
 public enum CameraError: Error, LocalizedError, Equatable, Sendable {
-    case invalidPreset, invalidAddress, malformedResponse, notReady
+    case invalidPreset(limit: Int), invalidAddress, malformedResponse, notReady
     case rejected(UInt8), http(Int), invalidStream, invalidCredentials
 
     public var errorDescription: String? {
         switch self {
-        case .invalidPreset: return "Choose a preset between 0 and 89."
-        case .invalidAddress: return "Check the camera host and port (1–65535)."
+        case .invalidPreset(let limit): return "Choose a preset between 0 and \(limit)."
+        case .invalidAddress: return "Check the camera host, VISCA address (1–7) and port (1–65535)."
         case .malformedResponse: return "Unexpected camera reply. Check the model and protocol."
         case .notReady: return "Camera control is not connected. Check the port and reconnect."
         case .rejected(let code): return String(format: "Camera rejected a command (VISCA %02X).", code)
@@ -75,40 +75,46 @@ public enum VISCAResponse: Equatable, Sendable {
     case zoom(UInt16)
 }
 
-/// Address 1, as required for PTZOptics VISCA IP. UDP framing and the VISCA
-/// address byte are different layers; do not prepend an IP header to TCP.
+/// The address byte is `0x80 | address` (address 1 is `0x81`). UDP framing and
+/// the VISCA address are different layers; do not prepend an IP header to TCP.
 public enum VISCA {
-    public static func payload(_ command: CameraCommand) throws -> [UInt8] {
+    public static func payload(_ command: CameraCommand, address: Int = 1, maxPreset: Int = 89) throws -> [UInt8] {
+        guard (1...7).contains(address) else { throw CameraError.invalidAddress }
+        let camera = UInt8(0x80 | address)
+        let limit = min(254, max(0, maxPreset))
         switch command {
         case .drive(let velocity):
             let pan: UInt8 = velocity.pan == 0 ? 3 : (velocity.pan < 0 ? 1 : 2)
             let tilt: UInt8 = velocity.tilt == 0 ? 3 : (velocity.tilt > 0 ? 1 : 2)
             // Speeds are mandatory and nonzero even when direction is stop.
-            return [0x81, 0x01, 0x06, 0x01, UInt8(max(abs(velocity.pan), 1)),
+            return [camera, 0x01, 0x06, 0x01, UInt8(max(abs(velocity.pan), 1)),
                     UInt8(max(abs(velocity.tilt), 1)), pan, tilt, 0xFF]
         case let .zoom(direction, speed):
             let step = UInt8(min(7, max(0, speed)))
             let value: UInt8 = direction == .stop ? 0 : (direction == .tele ? 0x20 : 0x30) | step
-            return [0x81, 0x01, 0x04, 0x07, value, 0xFF]
+            return [camera, 0x01, 0x04, 0x07, value, 0xFF]
         case .focus(let mode):
             switch mode {
-            case .automatic: return [0x81, 0x01, 0x04, 0x38, 0x02, 0xFF]
-            case .manual: return [0x81, 0x01, 0x04, 0x38, 0x03, 0xFF]
-            case .onePush: return [0x81, 0x01, 0x04, 0x18, 0x01, 0xFF]
-            case .snap: return [0x81, 0x01, 0x04, 0x38, 0x04, 0xFF]
+            case .automatic: return [camera, 0x01, 0x04, 0x38, 0x02, 0xFF]
+            case .manual: return [camera, 0x01, 0x04, 0x38, 0x03, 0xFF]
+            case .onePush: return [camera, 0x01, 0x04, 0x18, 0x01, 0xFF]
+            case .snap: return [camera, 0x01, 0x04, 0x38, 0x04, 0xFF]
+            case .lock: return [camera, 0x0A, 0x04, 0x68, 0x02, 0xFF]
+            case .unlock: return [camera, 0x0A, 0x04, 0x68, 0x03, 0xFF]
             }
         case let .preset(action, index):
-            guard (0...89).contains(index) else { throw CameraError.invalidPreset }
-            return [0x81, 0x01, 0x04, 0x3F, action.rawValue, UInt8(index), 0xFF]
-        case .home: return [0x81, 0x01, 0x06, 0x04, 0xFF]
-        case .inquiry(.panTilt): return [0x81, 0x09, 0x06, 0x12, 0xFF]
-        case .inquiry(.zoom): return [0x81, 0x09, 0x04, 0x47, 0xFF]
+            guard (0...limit).contains(index) else { throw CameraError.invalidPreset(limit: limit) }
+            return [camera, 0x01, 0x04, 0x3F, action.rawValue, UInt8(index), 0xFF]
+        case .home: return [camera, 0x01, 0x06, 0x04, 0xFF]
+        case .inquiry(.panTilt): return [camera, 0x09, 0x06, 0x12, 0xFF]
+        case .inquiry(.zoom): return [camera, 0x09, 0x04, 0x47, 0xFF]
         }
     }
 
     public static func packet(_ command: CameraCommand, transport: VISCATransport,
-                              sequence: UInt32 = 0, udpHeader: Bool = true) throws -> Data {
-        let bytes = try payload(command)
+                              sequence: UInt32 = 0, udpHeader: Bool = true,
+                              address: Int = 1, maxPreset: Int = 89) throws -> Data {
+        let bytes = try payload(command, address: address, maxPreset: maxPreset)
         guard transport == .udp, udpHeader else { return Data(bytes) }
         let header: [UInt8] = [
             0x01, command.isInquiry ? 0x10 : 0x00, 0x00, UInt8(bytes.count),
@@ -171,5 +177,19 @@ struct VISCAStreamDecoder {
             }
         }
         return packets
+    }
+}
+
+extension CameraCommand {
+    /// Apply the profile's preset range and, when asked, reverse pan and tilt.
+    /// Zoom, focus, home and presets keep their direction. The returned drive
+    /// is what goes on the wire; the console still shows the operator's direction.
+    public func prepared(for configuration: CameraConfiguration) throws -> CameraCommand {
+        if case .preset(_, let id) = self {
+            let limit = configuration.presetLimit
+            guard (0...limit).contains(id) else { throw CameraError.invalidPreset(limit: limit) }
+        }
+        guard configuration.invertPanTilt, case .drive(let velocity) = self else { return self }
+        return .drive(Velocity(pan: -velocity.pan, tilt: -velocity.tilt))
     }
 }

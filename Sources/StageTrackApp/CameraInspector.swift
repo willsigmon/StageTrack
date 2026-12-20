@@ -37,7 +37,7 @@ struct CameraInspector: View {
             Text("Camera control").font(Desk.heading)
             field("Model") {
                 Menu {
-                    Picker("Model", selection: Binding(get: { console.draft.generation }, set: { console.draft.select($0) })) {
+                    Picker("Model", selection: Binding(get: { console.draft.generation }, set: { console.selectGeneration($0) })) {
                         ForEach(CameraGeneration.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.inline)
@@ -54,6 +54,7 @@ struct CameraInspector: View {
                 .background(Desk.key, in: RoundedRectangle(cornerRadius: Desk.radius))
                 .accessibilityLabel("Model")
                 .accessibilityValue(console.draft.generation.title)
+                .help(console.draft.generation.defaults.opticsNote)
             }
             field("IP or host") {
                 TextField("e.g. 192.168.1.100", text: $console.draft.host)
@@ -71,8 +72,22 @@ struct CameraInspector: View {
             }
             if console.draft.transport == .udp {
                 Toggle("8-byte VISCA header", isOn: $console.draft.udpHeader)
-                    .help("Disable for cameras expecting raw VISCA on UDP")
+                    .help("Off for the PT12X-SDI-WH-G2. Its UDP 1259 port expects raw VISCA.")
             }
+            field("Addr") {
+                Stepper(value: $console.draft.viscaAddress, in: 1...7) {
+                    Text("\(console.draft.viscaAddress)")
+                        .font(Desk.meter)
+                        .frame(width: 24, alignment: .leading)
+                }
+                .accessibilityLabel("VISCA camera address")
+                .help("Address 1–7. A single PT12X is address 1. Takes effect on the next connection.")
+            }
+            Toggle("Invert pan and tilt", isOn: Binding(
+                get: { console.draft.invertPanTilt },
+                set: { console.setInvertPanTilt($0) }
+            ))
+            .help("For a ceiling-mounted camera whose picture is already flipped in the camera menu. Reverses pan and tilt commands only. Does not flip the picture ProPresenter is streaming.")
         }
         SectionLine()
         VStack(alignment: .leading, spacing: 12) {
@@ -116,7 +131,7 @@ struct CameraInspector: View {
                     .font(Desk.heading).frame(maxWidth: .infinity).frame(height: 36)
             }
             .buttonStyle(KeyStyle(prominent: true))
-            .disabled(console.switching || console.draft.host.isEmpty ||
+            .disabled(console.switching || console.probing || console.draft.host.isEmpty ||
                       (console.draft.stream == .custom && console.draft.customURL.isEmpty))
             Text("Connects with tracking paused. Changes take effect on connection.")
                 .font(Desk.detail).foregroundStyle(Desk.secondary)
@@ -129,13 +144,16 @@ struct CameraInspector: View {
             HStack {
                 port("HTTP port", value: $console.draft.httpPort, label: "Camera HTTP port")
                 Spacer()
-                Button(console.probing ? "Checking…" : "Probe info") { Task { await console.probeInfo() } }
-                    .disabled(console.probing || console.draft.host.isEmpty)
-                    .help("Query the entered camera host, even in simulator mode")
+                Button(console.probing ? "Checking…" : "Test camera") {
+                    Task { await console.testConnection() }
+                }
+                .disabled(console.probing || console.draft.host.isEmpty)
+                .help("Read-only check of HTTP device info and VISCA position. Does not move the camera or open RTSP.")
             }
             if !console.info.isEmpty {
                 Text(console.info).font(Desk.detail).foregroundStyle(Desk.secondary)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

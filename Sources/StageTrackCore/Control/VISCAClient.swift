@@ -22,6 +22,8 @@ public final class VISCAClient: CameraController {
     private let connection: NWConnection
     private let transport: VISCATransport
     private let framed: Bool
+    private let address: Int
+    private let maxPreset: Int
     private var sequence: UInt32 = 0
     private var decoder = VISCAStreamDecoder()
     private var started = false
@@ -48,6 +50,8 @@ public final class VISCAClient: CameraController {
         }
         transport = configuration.transport
         framed = transport == .udp && configuration.udpHeader
+        address = configuration.viscaAddress
+        maxPreset = configuration.presetLimit
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 4
@@ -96,7 +100,8 @@ public final class VISCAClient: CameraController {
     }
 
     private func transmit(_ command: CameraCommand) throws {
-        let packet = try VISCA.packet(command, transport: transport, sequence: sequence, udpHeader: framed)
+        let packet = try VISCA.packet(command, transport: transport, sequence: sequence, udpHeader: framed,
+                                     address: address, maxPreset: maxPreset)
         sequence &+= 1
         inFlight += 1
         connection.send(content: packet, completion: .contentProcessed { [weak self] error in
