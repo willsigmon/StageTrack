@@ -10,18 +10,26 @@ public struct OverlayOptions: Codable, Equatable, Sendable {
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {
-    public var camera = CameraConfiguration()
-    public var tracking = TrackingSettings()
-    public var zone = StageZone()
-    public var overlays = OverlayOptions()
-    public var presetLabels = ["Wide", "Center", "Left", "Right", "Close", "Left mid", "Right mid", "High", "Low"]
-    public init() {}
+    public var camera: CameraConfiguration
+    public var tracking: TrackingSettings
+    public var zone: StageZone
+    public var overlays: OverlayOptions
+    public var presetLabels: [String]
+
+    public init() {
+        let profile = CameraGeneration.pt12xSdiWhG2.defaults
+        camera = CameraConfiguration()
+        tracking = profile.recommendedTracking
+        zone = profile.recommendedZone
+        overlays = OverlayOptions()
+        presetLabels = ["Wide", "Center", "Left", "Right", "Close", "Left mid", "Right mid", "High", "Low"]
+    }
 
     public var validated: Self {
         var result = self
-        result.tracking = tracking.validated
-        result.zone = StageZone(rect: zone.rect)
         result.camera = camera.persistable
+        result.tracking = tracking.clamped(toPreset: result.camera.generation.defaults.maxPreset)
+        result.zone = zone.sanitized
         result.presetLabels = (0..<9).map { i in
             let name = presetLabels.indices.contains(i) ?
                 presetLabels[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""

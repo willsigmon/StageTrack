@@ -90,6 +90,28 @@ final class LoopbackPeer {
 
 final class NetworkTests: XCTestCase {
     @MainActor
+    func testPT12XProbeUsesARawPositionInquiry() async throws {
+        let server = try LoopbackPeer(.tcp)
+        defer { server.close() }
+        let config = try await server.start(header: false)
+        XCTAssertEqual(config.generation, .pt12xSdiWhG2)
+        XCTAssertEqual(config.transport, .tcp)
+        XCTAssertFalse(config.udpHeader)
+        let task = Task { @MainActor in
+            await CameraProbe.inquire(config, timeout: .seconds(2))
+        }
+        try await server.wait { server.packets.joined().count >= 5 }
+        XCTAssertEqual(Array(server.packets.joined()), [0x81, 0x09, 0x06, 0x12, 0xFF])
+        server.reply([0x90, 0x50, 0, 0, 0, 1, 0, 0, 0, 2, 0xFF])
+        let result = await task.value
+        XCTAssertEqual(result, .reply(.panTilt(pan: 1, tilt: 2)))
+        let text = CameraProbe.describe(result, configuration: config)
+        XCTAssertTrue(text.contains("PT12X-SDI-WH-G2"))
+        XCTAssertTrue(text.contains("did not move"))
+        XCTAssertFalse(text.localizedCaseInsensitiveContains("password"))
+    }
+
+    @MainActor
     func testFramedDatagramOrderAndRealReply() async throws {
         let server = try LoopbackPeer(.udp)
         defer { server.close() }

@@ -10,11 +10,12 @@ struct AxisServo {
     private var speed = 0.0
 
     mutating func step(error: Double, radius: Double, dt: Double, limit: Int,
-                       sensitivity: Double, exponent: Double) -> Int {
+                       sensitivity: Double, exponent: Double, brakeFraction: Double = 0.72) -> Int {
         let slope = (error - (lastError ?? error)) / dt
         derivative += (slope - derivative) * (1 - exp(-dt / 0.12))
         lastError = error
-        running = abs(error) > radius * (running ? 0.72 : 1.0)
+        let brake = min(0.95, max(0.5, brakeFraction))
+        running = abs(error) > radius * (running ? brake : 1.0)
 
         let sign = error < 0 ? -1.0 : 1.0
         let proportional = abs(error) - radius * 0.65

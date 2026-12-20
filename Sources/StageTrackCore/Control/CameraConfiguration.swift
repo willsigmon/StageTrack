@@ -2,34 +2,106 @@ import Foundation
 import Network
 
 public enum CameraGeneration: String, CaseIterable, Codable, Sendable {
-    case autoGeneric, ptzOpticsG2, ptzOpticsG3Move
+    /// PTZOptics 12X-SDI Gen 2, white. Ron Ray Taylor's confirmed camera.
+    case pt12xSdiWhG2
+    case autoGeneric
+    case ptzOpticsG2
+    case ptzOpticsG3Move
 
     public var title: String {
         switch self {
+        case .pt12xSdiWhG2: return "PT12X-SDI-WH-G2"
         case .autoGeneric: return "Generic VISCA"
         case .ptzOpticsG2: return "PTZOptics G2"
         case .ptzOpticsG3Move: return "PTZOptics G3 / Move"
         }
     }
 
-    /// Starting points for commissioning, not calibrated motor constants.
+    /// Commissioning starting points. The PT12X values match that camera's
+    /// Gen 2 manual; they are not a measured motor curve.
     public var defaults: CameraProfile {
         switch self {
-        case .autoGeneric: return CameraProfile(speedExponent: 1.0)
-        case .ptzOpticsG2: return CameraProfile(speedExponent: 1.20)
-        case .ptzOpticsG3Move: return CameraProfile(speedExponent: 1.10, onePush: .snap)
+        case .pt12xSdiWhG2:
+            return CameraProfile(
+                speedExponent: 1.35,
+                preferredTransport: .tcp,
+                udpHeader: false,
+                maxPreset: 254,
+                brakeFraction: 0.84,
+                recommendedTracking: .pt12xStageWalk,
+                recommendedZone: .pt12xStage,
+                opticsNote: "12× SDI Gen 2. TCP 5678 primary, UDP 1259 raw. Sub /2, main /1. Presets 0–254. Pan ±170°, tilt −30° to +90°."
+            )
+        case .autoGeneric:
+            return CameraProfile(
+                speedExponent: 1.0,
+                opticsNote: "Starting point only. Match the port, header and stream path to the camera."
+            )
+        case .ptzOpticsG2:
+            return CameraProfile(
+                speedExponent: 1.20,
+                opticsNote: "G2 starting point. Use PT12X-SDI-WH-G2 for that specific camera."
+            )
+        case .ptzOpticsG3Move:
+            return CameraProfile(
+                speedExponent: 1.10,
+                onePush: .snap,
+                opticsNote: "G3 / Move starting point, with snap focus."
+            )
         }
     }
 }
 
 public struct CameraProfile: Equatable, Sendable {
-    public var udpPort = 1259
-    public var tcpPort = 5678
-    public var rtspPort = 554
-    public var mainPath = "/1"
-    public var subPath = "/2"
+    public var udpPort: Int
+    public var tcpPort: Int
+    public var rtspPort: Int
+    public var mainPath: String
+    public var subPath: String
     public var speedExponent: Double
-    public var onePush: FocusMode = .onePush
+    public var onePush: FocusMode
+    public var preferredTransport: VISCATransport
+    /// Sony 8-byte header on UDP. PT12X-SDI-WH-G2 UDP 1259 is raw VISCA.
+    public var udpHeader: Bool
+    /// Highest VISCA preset index. 254 is 255 presets (0–254).
+    public var maxPreset: Int
+    /// Stop a correction once the subject is back inside this fraction of the deadzone.
+    public var brakeFraction: Double
+    public var recommendedTracking: TrackingSettings
+    public var recommendedZone: StageZone
+    public var opticsNote: String
+
+    public init(
+        udpPort: Int = 1259,
+        tcpPort: Int = 5678,
+        rtspPort: Int = 554,
+        mainPath: String = "/1",
+        subPath: String = "/2",
+        speedExponent: Double,
+        onePush: FocusMode = .onePush,
+        preferredTransport: VISCATransport = .udp,
+        udpHeader: Bool = true,
+        maxPreset: Int = 89,
+        brakeFraction: Double = 0.72,
+        recommendedTracking: TrackingSettings = TrackingSettings(),
+        recommendedZone: StageZone = StageZone(),
+        opticsNote: String = ""
+    ) {
+        self.udpPort = udpPort
+        self.tcpPort = tcpPort
+        self.rtspPort = rtspPort
+        self.mainPath = mainPath
+        self.subPath = subPath
+        self.speedExponent = speedExponent
+        self.onePush = onePush
+        self.preferredTransport = preferredTransport
+        self.udpHeader = udpHeader
+        self.maxPreset = maxPreset
+        self.brakeFraction = brakeFraction
+        self.recommendedTracking = recommendedTracking
+        self.recommendedZone = recommendedZone
+        self.opticsNote = opticsNote
+    }
 
     public func port(for transport: VISCATransport) -> Int {
         transport == .udp ? udpPort : tcpPort
@@ -52,34 +124,48 @@ public struct StreamLogin: Equatable, Sendable {
 }
 
 public struct CameraConfiguration: Equatable, Codable, Sendable {
-    public var generation: CameraGeneration = .autoGeneric
+    public var generation: CameraGeneration = .pt12xSdiWhG2
     public var host = ""
-    public var transport: VISCATransport = .udp
-    public var port = CameraGeneration.autoGeneric.defaults.udpPort
-    public var udpHeader = true
+    public var transport: VISCATransport = .tcp
+    public var port = 5678
+    public var udpHeader = false
     public var httpPort = 80
     public var useCGIForPresets = false
     public var stream: StreamChoice = .sub
     public var customURL = ""
-    public var rtspPort = CameraGeneration.autoGeneric.defaults.rtspPort
+    public var rtspPort = 554
+    /// VISCA address 1–7. A single PT12X on the LAN is address 1 (`0x81`).
+    public var viscaAddress = 1
+    /// Reverse outgoing pan and tilt. Does not flip the camera picture.
+    public var invertPanTilt = false
 
     public init() {}
+
+    public var presetLimit: Int { generation.defaults.maxPreset }
 
     public mutating func select(_ transport: VISCATransport) {
         self.transport = transport
         port = generation.defaults.port(for: transport)
     }
 
-    /// Keep a port the operator changed. Ports still equal to the previous
-    /// profile's defaults take the new profile's defaults; custom values stay.
+    /// Ports, transport and UDP framing that still match the previous profile
+    /// take the new profile's defaults. A value the operator changed stays.
     public mutating func select(_ generation: CameraGeneration) {
         let previous = self.generation.defaults
         let next = generation.defaults
-        if port == previous.port(for: transport) {
+        let transportIsDefault = transport == previous.preferredTransport
+        let portIsDefault = port == previous.port(for: transport)
+        if transportIsDefault && portIsDefault {
+            transport = next.preferredTransport
+            port = next.port(for: next.preferredTransport)
+        } else if portIsDefault {
             port = next.port(for: transport)
         }
         if rtspPort == previous.rtspPort {
             rtspPort = next.rtspPort
+        }
+        if udpHeader == previous.udpHeader {
+            udpHeader = next.udpHeader
         }
         self.generation = generation
     }
@@ -96,7 +182,8 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
     }
 
     public func validateControl() throws {
-        guard Self.validHost(host), (1...65535).contains(port), (1...65535).contains(httpPort) else {
+        guard Self.validHost(host), (1...65535).contains(port), (1...65535).contains(httpPort),
+              (1...7).contains(viscaAddress) else {
             throw CameraError.invalidAddress
         }
     }
@@ -140,11 +227,52 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
     public var persistable: Self {
         var safe = self
         if !Self.validHost(host) { safe.host = "" }
+        safe.viscaAddress = min(7, max(1, viscaAddress))
         if let url = URLComponents(string: customURL), url.scheme?.lowercased() == "rtsp",
            url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil {
             return safe
         }
         safe.customURL = ""
         return safe
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case generation, host, transport, port, udpHeader, httpPort, useCGIForPresets
+        case stream, customURL, rtspPort, viscaAddress, invertPanTilt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let generation = try container.decodeIfPresent(CameraGeneration.self, forKey: .generation) ?? .pt12xSdiWhG2
+        let profile = generation.defaults
+        let transport = try container.decodeIfPresent(VISCATransport.self, forKey: .transport) ?? profile.preferredTransport
+        self.generation = generation
+        host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+        self.transport = transport
+        port = try container.decodeIfPresent(Int.self, forKey: .port) ?? profile.port(for: transport)
+        udpHeader = try container.decodeIfPresent(Bool.self, forKey: .udpHeader) ?? profile.udpHeader
+        httpPort = try container.decodeIfPresent(Int.self, forKey: .httpPort) ?? 80
+        useCGIForPresets = try container.decodeIfPresent(Bool.self, forKey: .useCGIForPresets) ?? false
+        stream = try container.decodeIfPresent(StreamChoice.self, forKey: .stream) ?? .sub
+        customURL = try container.decodeIfPresent(String.self, forKey: .customURL) ?? ""
+        rtspPort = try container.decodeIfPresent(Int.self, forKey: .rtspPort) ?? profile.rtspPort
+        viscaAddress = try container.decodeIfPresent(Int.self, forKey: .viscaAddress) ?? 1
+        invertPanTilt = try container.decodeIfPresent(Bool.self, forKey: .invertPanTilt) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(generation, forKey: .generation)
+        try container.encode(host, forKey: .host)
+        try container.encode(transport, forKey: .transport)
+        try container.encode(port, forKey: .port)
+        try container.encode(udpHeader, forKey: .udpHeader)
+        try container.encode(httpPort, forKey: .httpPort)
+        try container.encode(useCGIForPresets, forKey: .useCGIForPresets)
+        try container.encode(stream, forKey: .stream)
+        try container.encode(customURL, forKey: .customURL)
+        try container.encode(rtspPort, forKey: .rtspPort)
+        try container.encode(viscaAddress, forKey: .viscaAddress)
+        try container.encode(invertPanTilt, forKey: .invertPanTilt)
     }
 }

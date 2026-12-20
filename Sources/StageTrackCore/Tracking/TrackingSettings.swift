@@ -26,6 +26,9 @@ public struct StageZone: Codable, Equatable, Sendable {
     public var top: Double
     public var bottom: Double
 
+    /// Keeps a typical sanctuary front row and side aisles outside a 12× wide shot.
+    public static let pt12xStage = StageZone(left: 0.12, right: 0.88, top: 0.06, bottom: 0.76)
+
     public init(left: Double = 0.075, right: Double = 0.925, top: Double = 0.1, bottom: Double = 0.88) {
         self.left = left
         self.right = right
@@ -42,6 +45,19 @@ public struct StageZone: Codable, Equatable, Sendable {
 
     public init(rect: CGRect) {
         self.init(left: rect.minX, right: rect.maxX, top: rect.minY, bottom: rect.maxY)
+    }
+
+    /// Clamp each stored edge. A zone that is already inside the image is
+    /// returned unchanged, so `0.88` does not become `0.88 - left + left`.
+    public var sanitized: Self {
+        let x = min(0.95, max(0, left))
+        let y = min(0.95, max(0, top))
+        return StageZone(
+            left: x,
+            right: min(1, max(x + 0.05, right)),
+            top: y,
+            bottom: min(1, max(y + 0.05, bottom))
+        )
     }
 
     public func includes(_ person: Person) -> Bool {
@@ -78,13 +94,37 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
     public var commandHz = 18.0
     public init() {}
 
+    /// Fresh-install tuning for a pastor walking under the PT12X's 12× lens.
+    /// A wider deadzone and slower cap ignore sway; they are not a measured curve.
+    public static let pt12xStageWalk: TrackingSettings = {
+        var settings = TrackingSettings()
+        settings.deadzoneX = 0.22
+        settings.deadzoneY = 0.16
+        settings.sensitivity = 0.70
+        settings.smoothing = 0.88
+        settings.maxPan = 6
+        settings.maxTilt = 4
+        settings.headroom = 0.08
+        settings.lostHold = 3.5
+        settings.fallbackEnabled = false
+        settings.fallbackPreset = 1
+        settings.upperBodyOnly = true
+        settings.commandHz = 12
+        return settings
+    }()
+
     /// Designate the wide-shot slot without enabling it. Fallback stays off
     /// until the operator confirms the real preset is safe and turns it on.
-    public mutating func useAsWideFallback(_ id: Int) {
-        fallbackPreset = min(89, max(0, id))
+    /// The default cap is the generic/G2/G3 range. Pass the profile limit for a PT12X.
+    public mutating func useAsWideFallback(_ id: Int, limit: Int = 89) {
+        let cap = min(254, max(0, limit))
+        fallbackPreset = min(cap, max(0, id))
     }
 
-    public var validated: Self {
+    /// Clamp to the VISCA byte range. Profile-specific caps use `maxPreset`.
+    public var validated: Self { clamped(toPreset: 254) }
+
+    public func clamped(toPreset maxPreset: Int) -> Self {
         var s = self
         s.deadzoneX = min(0.6, max(0.01, deadzoneX))
         s.deadzoneY = min(0.6, max(0.01, deadzoneY))
@@ -94,7 +134,7 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
         s.maxTilt = min(20, max(1, maxTilt))
         s.headroom = min(s.headroomLimit, max(-s.headroomLimit, headroom))
         s.lostHold = min(10, max(0.5, lostHold))
-        s.fallbackPreset = min(89, max(0, fallbackPreset))
+        s.fallbackPreset = min(min(254, max(0, maxPreset)), max(0, fallbackPreset))
         s.commandHz = min(20, max(1, commandHz))
         return s
     }

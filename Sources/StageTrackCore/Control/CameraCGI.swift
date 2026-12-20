@@ -3,7 +3,7 @@ import Foundation
 public enum CGICommand: Equatable, Sendable {
     case recall(Int), store(Int), home, stop, stopZoom, deviceInfo
 
-    public func url(host: String, port: Int = 80) throws -> URL {
+    public func url(host: String, port: Int = 80, maxPreset: Int = 89) throws -> URL {
         guard CameraConfiguration.validHost(host), (1...65535).contains(port) else {
             throw CameraError.invalidAddress
         }
@@ -14,7 +14,8 @@ public enum CGICommand: Equatable, Sendable {
         parts.path = "/cgi-bin/ptzctrl.cgi"
         switch self {
         case .recall(let id), .store(let id):
-            guard (0...89).contains(id) else { throw CameraError.invalidPreset }
+            let limit = min(254, max(0, maxPreset))
+            guard (0...limit).contains(id) else { throw CameraError.invalidPreset(limit: limit) }
             let action = self == .recall(id) ? "poscall" : "posset"
             parts.query = "ptzcmd&\(action)&\(id)"
         case .home:
@@ -37,6 +38,7 @@ public enum CGICommand: Equatable, Sendable {
 public struct CameraCGI: Sendable {
     let host: String
     let port: Int
+    let maxPreset: Int
     private let session: URLSession
 
     private static let cameraSession: URLSession = {
@@ -48,15 +50,16 @@ public struct CameraCGI: Sendable {
         return URLSession(configuration: config)
     }()
 
-    public init(host: String, port: Int = 80, session: URLSession? = nil) {
+    public init(host: String, port: Int = 80, maxPreset: Int = 89, session: URLSession? = nil) {
         self.host = host
         self.port = port
+        self.maxPreset = maxPreset
         self.session = session ?? Self.cameraSession
     }
 
     @discardableResult
     public func perform(_ command: CGICommand) async throws -> Data {
-        let url = try command.url(host: host, port: port)
+        let url = try command.url(host: host, port: port, maxPreset: maxPreset)
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         let (data, response) = try await session.data(for: request, delegate: NoRedirect())
         guard let http = response as? HTTPURLResponse else { throw CameraError.malformedResponse }

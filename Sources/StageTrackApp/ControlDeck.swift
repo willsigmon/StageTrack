@@ -65,6 +65,9 @@ struct ControlDeck: View {
                         Button("Auto focus") { console.focus(.automatic) }
                         Button("Manual focus") { console.focus(.manual) }
                         Button("One-push AF") { console.focus(.onePush) }
+                        Divider()
+                        Button("Lock focus") { console.focus(.lock) }
+                        Button("Unlock focus") { console.focus(.unlock) }
                     } label: {
                         Text("Focus").padding(.leading, 4)
                     }

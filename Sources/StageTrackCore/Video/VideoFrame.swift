@@ -11,16 +11,23 @@ public enum VideoError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .missingFFmpeg: return "FFmpeg not found. Install FFmpeg, then reconnect or use the simulator."
-        case .decoderLaunch: return "FFmpeg could not start. Check the executable and reconnect."
+        case .missingFFmpeg:
+            return "FFmpeg not found. Install it for Apple Silicon (/opt/homebrew/bin/ffmpeg), then reconnect. The simulator needs no FFmpeg. Tracking stays paused."
+        case .decoderLaunch:
+            return "FFmpeg could not start. Reinstall FFmpeg, then reconnect. Tracking stays paused."
         case .pixelBuffer: return "Could not allocate a video frame."
-        case .endOfStream: return "Video interrupted. Check the RTSP URL, login and network."
+        case .endOfStream:
+            return "Video interrupted. Tracking stays paused and will not resume on its own."
         case .preview: return "Could not prepare the preview."
-        case .vision: return "Person detection failed. Tracking paused."
-        case .authentication: return "RTSP authentication failed. Check the username and password."
-        case .streamNotFound: return "RTSP stream not found. Check the path (for example /1 or /2)."
-        case .unreachable: return "Camera unreachable. Check the host, RTSP port and network."
-        case .unsupportedCodec: return "Unsupported video codec. Try the other stream or update FFmpeg."
+        case .vision: return "Person detection failed. Tracking stays paused."
+        case .authentication:
+            return "RTSP login failed. Check the username and password, or leave them empty if RTSP Authorization is off. Tracking stays paused."
+        case .streamNotFound:
+            return "RTSP stream not found. Use Sub /2 for tracking or Main /1. Tracking stays paused."
+        case .unreachable:
+            return "Camera unreachable. Check the IP, that this Mac is on the camera LAN, and that RTSP port 554 is open. Tracking stays paused."
+        case .unsupportedCodec:
+            return "This FFmpeg build cannot decode the stream. Try Sub /2, or reinstall FFmpeg with H.264 support. Tracking stays paused."
         }
     }
 }

@@ -47,7 +47,11 @@ final class CameraSessionTests: XCTestCase {
             // The pending VISCA stop must be resolved before CGI moves the
             // camera. Drop the first stop to force the bounded retry.
             try await control.wait { control.packets.count >= 5 }
-            XCTAssertEqual(control.packets[2], try VISCA.packet(.drive(.init(pan: 9, tilt: 0)), transport: .udp, sequence: 2))
+            // Manual jog uses the tracking speed cap, with a hard ceiling of 9.
+            // A fresh PT12X install caps pan at 6.
+            let manualPan = min(console.settings.tracking.validated.maxPan, 9)
+            XCTAssertEqual(manualPan, 6)
+            XCTAssertEqual(control.packets[2], try VISCA.packet(.drive(.init(pan: manualPan, tilt: 0)), transport: .udp, sequence: 2))
             XCTAssertEqual(control.packets[3], try VISCA.packet(.stop, transport: .udp, sequence: 3))
             XCTAssertEqual(control.packets[4], try VISCA.packet(.stop, transport: .udp, sequence: 4))
             XCTAssertTrue(http.received.isEmpty)

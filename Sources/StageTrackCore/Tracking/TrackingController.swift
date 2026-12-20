@@ -56,7 +56,8 @@ public struct TrackingController {
     public mutating func update(people: [Person], at time: Double, settings: TrackingSettings,
                                 zone: StageZone, profile: CameraGeneration = .autoGeneric,
                                 driving: Bool = true) -> TrackingOutput {
-        var s = settings.validated
+        let tuning = profile.defaults
+        var s = settings.clamped(toPreset: tuning.maxPreset)
         if !driving { s.fallbackEnabled = false }
         let dt = min(0.15, max(1.0 / 240, time - (lastTime ?? time - 1.0 / 30)))
         lastTime = time
@@ -84,11 +85,12 @@ public struct TrackingController {
         let box = smooth(chosen.box, alpha: recovering ? 1 : alpha)
         filtered = box
         guard driving else { return output(.following, target: box) }
-        let exponent = profile.defaults.speedExponent
         let x = pan.step(error: box.midX - s.deadzone.midX, radius: s.deadzoneX / 2, dt: dt,
-                         limit: s.maxPan, sensitivity: s.sensitivity, exponent: exponent)
+                         limit: s.maxPan, sensitivity: s.sensitivity, exponent: tuning.speedExponent,
+                         brakeFraction: tuning.brakeFraction)
         let y = tilt.step(error: s.deadzone.midY - box.midY, radius: s.deadzoneY / 2, dt: dt,
-                          limit: s.maxTilt, sensitivity: s.sensitivity, exponent: exponent)
+                          limit: s.maxTilt, sensitivity: s.sensitivity, exponent: tuning.speedExponent,
+                          brakeFraction: tuning.brakeFraction)
         let command = gate.offer(Velocity(pan: x, tilt: y), at: time, rate: s.commandHz)
         return output(.following, target: box, command: command)
     }

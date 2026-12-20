@@ -39,7 +39,9 @@ public final class MockCameraController: CameraController {
     public init() {}
 
     public func send(_ command: CameraCommand) throws {
-        if case .preset(_, let id) = command, !(0...89).contains(id) { throw CameraError.invalidPreset }
+        if case .preset(_, let id) = command, !(0...254).contains(id) {
+            throw CameraError.invalidPreset(limit: 254)
+        }
         lastCommand = command
         commandCount += 1
         switch command {
@@ -47,8 +49,13 @@ public final class MockCameraController: CameraController {
         case let .zoom(direction, speed):
             let rate = 0.08 * Double(1 + min(7, max(0, speed)))
             zoomRate = direction == .tele ? rate : (direction == .wide ? -rate : 0)
-        case .focus(.automatic), .focus(.manual):
-            if case .focus(let mode) = command { focus = mode }
+        case .focus(let mode):
+            switch mode {
+            case .automatic, .manual, .lock, .unlock:
+                focus = mode
+            case .onePush, .snap:
+                break
+            }
         case .preset(.set, let id): presets[id] = pose
         case .preset(.clear, let id): presets.removeValue(forKey: id)
         case .preset(.recall, let id):
