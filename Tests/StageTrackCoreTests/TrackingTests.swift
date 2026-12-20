@@ -418,4 +418,31 @@ final class TrackingTests: XCTestCase {
             XCTAssertEqual(stops, 1)
         }
     }
+
+    func testFaceToBodyFallbackDoesNotJumpAndHeadroomCannotClipTheHead() throws {
+        var tracker = TrackingController()
+        var tuning = settings
+        tuning.smoothing = 0
+        tuning.headroom = 0
+        let face = Person(box: CGRect(x: 0.46, y: 0.20, width: 0.08, height: 0.12), anchor: .face)
+        let bodyHead = Person(box: CGRect(x: 0.44, y: 0.22, width: 0.12, height: 0.16), anchor: .body)
+        let first = tracker.update(people: [face], at: 0, settings: tuning, zone: StageZone())
+        XCTAssertEqual(try XCTUnwrap(first.target).midY, face.box.midY, accuracy: 0.0001)
+        let blended = tracker.update(people: [bodyHead], at: 1.0 / 30, settings: tuning, zone: StageZone())
+        let midY = try XCTUnwrap(blended.target).midY
+        XCTAssertGreaterThan(midY, face.box.midY)
+        XCTAssertLessThan(midY, face.box.midY + 0.03)
+        XCTAssertLessThan(abs(midY - bodyHead.box.midY), abs(face.box.midY - bodyHead.box.midY))
+
+        var lifted = TrackingSettings()
+        lifted.headroom = 0.25
+        lifted.deadzoneY = 0.12
+        let tall = CGRect(x: 0.3, y: 0, width: 0.2, height: 0.50)
+        let aim = lifted.validated.verticalAim(forTarget: tall)
+        XCTAssertEqual(aim - tall.height / 2, TrackingSettings.topClearance, accuracy: 0.0001)
+        let normal = Person(visionBox: CGRect(x: 0.44, y: 0.58, width: 0.12, height: 0.20), confidence: 1)
+        var untouched = TrackingSettings()
+        untouched.headroom = 0.18
+        XCTAssertEqual(untouched.validated.verticalAim(forTarget: normal.box), untouched.validated.deadzone.midY, accuracy: 0.0001)
+    }
 }

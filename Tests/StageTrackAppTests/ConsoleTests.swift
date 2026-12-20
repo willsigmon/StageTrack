@@ -364,5 +364,42 @@ final class ConsoleTests: XCTestCase {
         XCTAssertEqual(OperatorLabel.stopPTZ, "Stop PTZ")
         XCTAssertTrue(deck.contains("useAsWideFallback"))
         XCTAssertFalse(deck.contains("fallbackEnabled = true"))
+        XCTAssertTrue(deck.contains("Autofocus"))
+    }
+
+    @MainActor
+    func testPresetRecallKeepsAutofocusAndSkipsReservedSlots() async throws {
+        let console = OperatorConsole(store: nil)
+        XCTAssertTrue(console.settings.camera.keepAutofocus)
+        XCTAssertEqual(console.settings.camera.presetSpeed, 7)
+        XCTAssertEqual(console.settings.tracking.framing, .head)
+        console.focus(.automatic)
+        XCTAssertEqual(console.issued.last, .focus(.automatic))
+        console.issued.removeAll()
+        console.choosePreset(90)
+        XCTAssertTrue(console.warning?.contains("Home") == true)
+        XCTAssertTrue(console.issued.isEmpty)
+        console.choosePreset(3)
+        try await Task.sleep(for: .milliseconds(2_000))
+        XCTAssertEqual(Array(console.issued.prefix(4)), [
+            .motionSyncSpeed(7), .motionSync(true), .presetSpeed(7), .preset(.recall, 3),
+        ])
+        XCTAssertEqual(console.issued.filter {
+            if case .focus(.unlock) = $0 { return true }
+            return false
+        }.count, 1)
+        XCTAssertGreaterThanOrEqual(console.issued.filter {
+            if case .focus(.automatic) = $0 { return true }
+            return false
+        }.count, 2)
+        let quiet = OperatorConsole(store: nil)
+        quiet.setKeepAutofocus(false)
+        quiet.setPresetSpeed(6)
+        quiet.choosePreset(2)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(quiet.issued.first, .motionSyncSpeed(6))
+        XCTAssertFalse(quiet.issued.contains { if case .focus = $0 { return true }; return false })
+        await console.shutdown()
+        await quiet.shutdown()
     }
 }

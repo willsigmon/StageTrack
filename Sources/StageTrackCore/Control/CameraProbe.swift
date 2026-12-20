@@ -55,7 +55,7 @@ public enum CameraProbe {
                     if sink.response == nil { sink.response = response }
                 case .failed(let reason):
                     sink.failure = reason
-                case .ready, .stopUnconfirmed:
+                case .ready, .stopUnconfirmed, .reconnecting:
                     break
                 }
             }

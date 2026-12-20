@@ -61,22 +61,31 @@ struct ControlDeck: View {
                 VStack(spacing: 4) {
                     JogKey(console: console, jog: .zoom(.tele), symbol: "plus", name: "Zoom in")
                     JogKey(console: console, jog: .zoom(.wide), symbol: "minus", name: "Zoom out")
-                    Menu {
-                        Button("Auto focus") { console.focus(.automatic) }
-                        Button("Manual focus") { console.focus(.manual) }
-                        Button("One-push AF") { console.focus(.onePush) }
-                        Divider()
-                        Button("Lock focus") { console.focus(.lock) }
-                        Button("Unlock focus") { console.focus(.unlock) }
-                    } label: {
-                        Text("Focus").padding(.leading, 4)
+                    HStack(spacing: 4) {
+                        Button("AF") { console.focus(.automatic) }
+                            .buttonStyle(KeyStyle())
+                            .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
+                            .disabled(!console.canControl)
+                            .accessibilityLabel("Autofocus")
+                            .help("Turn autofocus on. Tracking pauses.")
+                        Menu {
+                            Button("Auto focus") { console.focus(.automatic) }
+                            Button("Manual focus") { console.focus(.manual) }
+                            Button("One-push AF") { console.focus(.onePush) }
+                            Divider()
+                            Button("Lock focus") { console.focus(.lock) }
+                            Button("Unlock focus") { console.focus(.unlock) }
+                        } label: {
+                            Image(systemName: "ellipsis").font(Desk.icon)
+                                .frame(width: 28, height: 38)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 28, height: 38)
+                        .background(Desk.key, in: RoundedRectangle(cornerRadius: Desk.radius))
+                        .disabled(!console.canControl)
+                        .accessibilityLabel("More focus commands")
+                        .help("Manual focus, one-push, lock and unlock. These pause tracking.")
                     }
-                    .menuStyle(.borderlessButton)
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
-                    .background(Desk.key, in: RoundedRectangle(cornerRadius: Desk.radius))
-                    .disabled(!console.canControl)
-                    .help("Focus commands pause tracking")
                 }
                 .frame(width: stacked ? 108 : 82, height: 122)
             }

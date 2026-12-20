@@ -17,8 +17,8 @@ install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
 build="$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")"
-if [[ "$version" != "0.2.0" || "$build" != "2" ]]; then
-    echo "Expected StageTrack 0.2.0 (build 2), found ${version} (${build})" >&2
+if [[ "$version" != "0.3.0" || "$build" != "3" ]]; then
+    echo "Expected StageTrack 0.3.0 (build 3), found ${version} (${build})" >&2
     exit 1
 fi
 swift scripts/make-icon.swift "$work/StageTrack.iconset"

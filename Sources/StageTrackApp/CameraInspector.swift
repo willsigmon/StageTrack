@@ -88,6 +88,23 @@ struct CameraInspector: View {
                 set: { console.setInvertPanTilt($0) }
             ))
             .help("For a ceiling-mounted camera whose picture is already flipped in the camera menu. Reverses pan and tilt commands only. Does not flip the picture ProPresenter is streaming.")
+            if console.draft.generation.usesG2PresetMotion {
+                Adjustment("Preset transition", value: Binding(
+                    get: { Double(console.settings.camera.presetSpeed) },
+                    set: { console.setPresetSpeed(Int($0.rounded())) }
+                ), range: 1...24, step: 1, format: .step)
+                .help("1 is slowest, 24 is fastest. 6–8 is a calm church move. Sent before each recall. On a G2, Motion Sync uses this same speed so a fast sync cap cannot ignore it.")
+                Toggle("Smooth motion sync", isOn: Binding(
+                    get: { console.settings.camera.motionSync },
+                    set: { console.setMotionSync($0) }
+                ))
+                .help("Keeps pan, tilt and zoom arriving together. The transition speed above is the sync cap. Turn this off only if a recall should use the camera's unsynced preset speed.")
+            }
+            Toggle("Keep autofocus on after preset", isOn: Binding(
+                get: { console.settings.camera.keepAutofocus },
+                set: { console.setKeepAutofocus($0) }
+            ))
+            .help("A PT12X preset saved in manual focus turns autofocus off when recalled. StageTrack sends autofocus again after the recall.")
         }
         SectionLine()
         VStack(alignment: .leading, spacing: 12) {

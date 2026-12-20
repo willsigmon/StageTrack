@@ -39,6 +39,11 @@ final class VideoTests: XCTestCase {
         let fullSubject = try XCTUnwrap(full.first)
         XCTAssertGreaterThan(fullSubject.box.height, subject.box.height)
         XCTAssertNotEqual(fullSubject.box.midX, subject.box.midX)
+        let (_, headPeople) = try await source.render(at: 0, pose: CameraPose(), framing: .head)
+        let head = try XCTUnwrap(headPeople.first)
+        XCTAssertEqual(head.anchor, .face)
+        XCTAssertLessThan(head.box.midY, subject.box.midY)
+        XCTAssertLessThan(head.box.height, subject.box.height)
     }
 
     func testVisionBothModesOnActualPixelBuffer() async throws {
@@ -52,6 +57,14 @@ final class VideoTests: XCTestCase {
             XCTAssertEqual(result.receivedAt, frame.receivedAt)
             let ane = await detector.selectedNeuralEngine
             print("Vision upperBodyOnly=\(upperBody) ANE selected=\(ane) observations=\(result.people.count)")
+        }
+        let headPass = try await detector.analyze(frame, framing: .head)
+        XCTAssertEqual(headPass.image.width, 960)
+        for person in headPass.people {
+            XCTAssertTrue((0...1).contains(person.center.x))
+            XCTAssertTrue((0...1).contains(person.center.y))
+            XCTAssertLessThan(person.box.height, 0.5)
+        }
             // Do not assume that a particular Vision model recognizes artwork.
             for person in result.people {
                 XCTAssertTrue((0...1).contains(person.center.x))
@@ -69,6 +82,11 @@ final class VideoTests: XCTestCase {
         XCTAssertThrowsError(try FFmpegVideoSource(url: url, executable: nil)) {
             XCTAssertEqual($0 as? VideoError, .missingFFmpeg)
         }
+        let missing = try XCTUnwrap(VideoError.missingFFmpeg.errorDescription)
+        XCTAssertTrue(missing.contains("brew install ffmpeg"))
+        XCTAssertFalse(missing.contains("/opt/homebrew/bin/ffmpeg"))
+        let launch = try XCTUnwrap(VideoError.decoderLaunch.errorDescription)
+        XCTAssertTrue(launch.contains("brew reinstall ffmpeg"))
     }
 
     func testDecoderLaunchFailureExitsWithoutRetryLoop() async throws {

@@ -82,6 +82,11 @@ final class LoopbackPeer {
         }
     }
 
+    func dropPeer() {
+        peer?.cancel()
+        peer = nil
+    }
+
     func close() {
         peer?.cancel()
         listener.cancel()
@@ -199,5 +204,34 @@ final class NetworkTests: XCTestCase {
         await client.shutdown()
         try await server.wait { server.packets.count >= 4 }
         XCTAssertEqual(server.packets[3], try VISCA.packet(.stopZoom, transport: .udp, sequence: 3))
+    }
+
+    @MainActor
+    func testCombinedRawDatagramIsTwoReplies() async throws {
+        let server = try LoopbackPeer(.udp)
+        defer { server.close() }
+        let client = try await server.connect(header: false)
+        server.reply([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF])
+        try await server.wait {
+            server.events.contains(.reply(.acknowledgement(socket: 1))) &&
+            server.events.contains(.reply(.completion(socket: 1)))
+        }
+        await client.shutdown()
+    }
+
+    @MainActor
+    func testTCPCloseReconnectsInsteadOfStayingDown() async throws {
+        let server = try LoopbackPeer(.tcp)
+        defer { server.close() }
+        let client = try await server.connect(header: false)
+        server.dropPeer()
+        try await server.wait { server.events.contains(.reconnecting) }
+        try await server.wait { client.isReady }
+        let before = server.packets.joined().count
+        try client.send(.inquiry(.panTilt))
+        try await server.wait { server.packets.joined().count >= before + 5 }
+        XCTAssertEqual(Array(server.packets.joined().suffix(5)), [0x81, 0x09, 0x06, 0x12, 0xFF])
+        await client.shutdown()
+        XCTAssertThrowsError(try client.send(.home))
     }
 }

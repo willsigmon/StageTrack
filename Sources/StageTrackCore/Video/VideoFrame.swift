@@ -12,9 +12,9 @@ public enum VideoError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .missingFFmpeg:
-            return "FFmpeg not found. Install it for Apple Silicon (/opt/homebrew/bin/ffmpeg), then reconnect. The simulator needs no FFmpeg. Tracking stays paused."
+            return "FFmpeg not found. Open Terminal and run: brew install ffmpeg. Then reconnect. The simulator needs no FFmpeg. Tracking stays paused."
         case .decoderLaunch:
-            return "FFmpeg could not start. Reinstall FFmpeg, then reconnect. Tracking stays paused."
+            return "FFmpeg could not start. Open Terminal and run: brew reinstall ffmpeg. Then reconnect. Tracking stays paused."
         case .pixelBuffer: return "Could not allocate a video frame."
         case .endOfStream:
             return "Video interrupted. Tracking stays paused and will not resume on its own."

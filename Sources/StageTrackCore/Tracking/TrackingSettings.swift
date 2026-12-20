@@ -3,21 +3,53 @@ import Foundation
 
 /// All boxes, click points, offsets and masks use the displayed image's
 /// normalized coordinates, with (0,0) at the top left (not Vision's origin).
+/// Where a tracked box came from. Face and body-head are both head-sized;
+/// the controller blends across a change so a turned-away pastor does not pop.
+public enum HeadAnchor: String, Codable, Sendable {
+    case face, body
+}
+
 public struct Person: Equatable, Sendable {
     public var box: CGRect
     public var confidence: Double
+    public var anchor: HeadAnchor
 
-    public init(box: CGRect, confidence: Double = 1) {
+    public init(box: CGRect, confidence: Double = 1, anchor: HeadAnchor = .body) {
         self.box = box
         self.confidence = confidence
+        self.anchor = anchor
     }
 
-    public init(visionBox: CGRect, confidence: Double) {
+    public init(visionBox: CGRect, confidence: Double, anchor: HeadAnchor = .body) {
         self.init(box: CGRect(x: visionBox.minX, y: 1 - visionBox.maxY,
-                              width: visionBox.width, height: visionBox.height), confidence: confidence)
+                              width: visionBox.width, height: visionBox.height),
+                  confidence: confidence, anchor: anchor)
     }
 
     public var center: CGPoint { CGPoint(x: box.midX, y: box.midY) }
+}
+
+/// What the detector reports. Head is face-first, with the top of the body
+/// as a fallback when the face is hidden.
+public enum FramingMode: String, Codable, CaseIterable, Sendable {
+    case head, upperBody, fullBody
+
+    public var title: String {
+        switch self {
+        case .head: return "Head"
+        case .upperBody: return "Upper body"
+        case .fullBody: return "Full body"
+        }
+    }
+
+    /// Body model used underneath head fallback. Full body is the only mode
+    /// that asks Vision for the whole figure.
+    public var detectsUpperBody: Bool {
+        switch self {
+        case .head, .upperBody: return true
+        case .fullBody: return false
+        }
+    }
 }
 
 public struct StageZone: Codable, Equatable, Sendable {
@@ -85,12 +117,13 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
     public var smoothing = 0.76
     public var maxPan = 12
     public var maxTilt = 8
-    /// Positive puts the target above the middle of the image.
+    /// Positive lifts the framing target. With head tracking this is air above
+    /// the head, not a shove of the chest toward the top edge.
     public var headroom = 0.06
     public var lostHold = 2.5
     public var fallbackEnabled = false
     public var fallbackPreset = 1
-    public var upperBodyOnly = true
+    public var framing: FramingMode = .head
     public var commandHz = 18.0
     public init() {}
 
@@ -108,7 +141,7 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
         settings.lostHold = 3.5
         settings.fallbackEnabled = false
         settings.fallbackPreset = 1
-        settings.upperBodyOnly = true
+        settings.framing = .head
         settings.commandHz = 12
         return settings
     }()
@@ -142,8 +175,65 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
     /// Even at maximum band height the whole guide must fit in the image.
     public var headroomLimit: Double { min(0.25, max(0, (1 - deadzoneY) / 2)) }
 
+    /// Minimum image above the top of the framing box. Headroom may lift the
+    /// head, but it may not park the top of the head above this line.
+    public static let topClearance = 0.045
+
     public var deadzone: CGRect {
         CGRect(x: 0.5 - deadzoneX / 2, y: 0.5 - headroom - deadzoneY / 2,
                width: deadzoneX, height: deadzoneY)
+    }
+
+    /// Vertical aim for the center of `box`. Starts at the deadzone center,
+    /// then drops only as far as needed so the top of the box stays on screen.
+    public func verticalAim(forTarget box: CGRect) -> Double {
+        let desired = deadzone.midY
+        let clearance = Self.topClearance
+        let minCenter = clearance + box.height / 2
+        let maxCenter = 1 - clearance - box.height / 2
+        guard minCenter <= maxCenter else {
+            return min(1 - clearance, max(clearance, desired))
+        }
+        return min(maxCenter, max(minCenter, desired))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deadzoneX, deadzoneY, sensitivity, smoothing, maxPan, maxTilt
+        case headroom, lostHold, fallbackEnabled, fallbackPreset, framing, commandHz
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let base = TrackingSettings()
+        deadzoneX = try container.decodeIfPresent(Double.self, forKey: .deadzoneX) ?? base.deadzoneX
+        deadzoneY = try container.decodeIfPresent(Double.self, forKey: .deadzoneY) ?? base.deadzoneY
+        sensitivity = try container.decodeIfPresent(Double.self, forKey: .sensitivity) ?? base.sensitivity
+        smoothing = try container.decodeIfPresent(Double.self, forKey: .smoothing) ?? base.smoothing
+        maxPan = try container.decodeIfPresent(Int.self, forKey: .maxPan) ?? base.maxPan
+        maxTilt = try container.decodeIfPresent(Int.self, forKey: .maxTilt) ?? base.maxTilt
+        headroom = try container.decodeIfPresent(Double.self, forKey: .headroom) ?? base.headroom
+        lostHold = try container.decodeIfPresent(Double.self, forKey: .lostHold) ?? base.lostHold
+        fallbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .fallbackEnabled) ?? base.fallbackEnabled
+        fallbackPreset = try container.decodeIfPresent(Int.self, forKey: .fallbackPreset) ?? base.fallbackPreset
+        // 0.2 saved `upperBodyOnly` and aimed at the chest. A file without
+        // `framing` migrates to the head, which is the 0.3 fix.
+        framing = try container.decodeIfPresent(FramingMode.self, forKey: .framing) ?? .head
+        commandHz = try container.decodeIfPresent(Double.self, forKey: .commandHz) ?? base.commandHz
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(deadzoneX, forKey: .deadzoneX)
+        try container.encode(deadzoneY, forKey: .deadzoneY)
+        try container.encode(sensitivity, forKey: .sensitivity)
+        try container.encode(smoothing, forKey: .smoothing)
+        try container.encode(maxPan, forKey: .maxPan)
+        try container.encode(maxTilt, forKey: .maxTilt)
+        try container.encode(headroom, forKey: .headroom)
+        try container.encode(lostHold, forKey: .lostHold)
+        try container.encode(fallbackEnabled, forKey: .fallbackEnabled)
+        try container.encode(fallbackPreset, forKey: .fallbackPreset)
+        try container.encode(framing, forKey: .framing)
+        try container.encode(commandHz, forKey: .commandHz)
     }
 }

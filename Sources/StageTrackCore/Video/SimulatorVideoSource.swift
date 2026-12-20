@@ -13,12 +13,20 @@ public actor SimulatorVideoSource {
 
     public init() {}
 
-    public func preview(at time: Double, pose: CameraPose, upperBodyOnly: Bool) throws -> PreviewFrame {
-        let (frame, people) = try render(at: time, pose: pose, upperBodyOnly: upperBodyOnly)
+    public func preview(at time: Double, pose: CameraPose, framing: FramingMode) throws -> PreviewFrame {
+        let (frame, people) = try render(at: time, pose: pose, framing: framing)
         return PreviewFrame(image: try frame.image(), people: people, receivedAt: frame.receivedAt)
     }
 
+    public func preview(at time: Double, pose: CameraPose, upperBodyOnly: Bool) throws -> PreviewFrame {
+        try preview(at: time, pose: pose, framing: upperBodyOnly ? .upperBody : .fullBody)
+    }
+
     public func render(at time: Double, pose: CameraPose, upperBodyOnly: Bool) throws -> (VideoFrame, [Person]) {
+        try render(at: time, pose: pose, framing: upperBodyOnly ? .upperBody : .fullBody)
+    }
+
+    public func render(at time: Double, pose: CameraPose, framing: FramingMode) throws -> (VideoFrame, [Person]) {
         let stage = try backdrop()
         let x = 480 + 222 * sin(time * 0.36 + 0.85)
         let right = cos(time * 0.36 + 0.85) >= 0
@@ -43,11 +51,24 @@ public actor SimulatorVideoSource {
         }
 
         // Include the outstretched hand and stride without a centroid jump
-        // when the speaker changes direction.
-        let subject = CGRect(x: (x - 64) / 960, y: (y - 265) / 540,
-                             width: 128 / 960.0, height: (upperBodyOnly ? 153 : 269) / 540.0)
+        // when the speaker changes direction. Head mode uses the drawn head,
+        // which sits on top of that body box, so rehearsal matches live framing.
+        let subject: CGRect
+        let anchor: HeadAnchor
+        switch framing {
+        case .head:
+            subject = CGRect(x: (x - 26) / 960, y: (y - 266) / 540, width: 52 / 960.0, height: 58 / 540.0)
+            anchor = .face
+        case .upperBody:
+            subject = CGRect(x: (x - 64) / 960, y: (y - 265) / 540, width: 128 / 960.0, height: 153 / 540.0)
+            anchor = .body
+        case .fullBody:
+            subject = CGRect(x: (x - 64) / 960, y: (y - 265) / 540, width: 128 / 960.0, height: 269 / 540.0)
+            anchor = .body
+        }
         let visible = pose.project(subject).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        let people = visible.width > 0.025 && visible.height > 0.08 ? [Person(box: visible)] : []
+        let tallEnough = framing == .head ? visible.height > 0.03 : visible.height > 0.08
+        let people = visible.width > 0.02 && tallEnough ? [Person(box: visible, anchor: anchor)] : []
         return (frame, people)
     }
 
