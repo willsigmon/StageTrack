@@ -110,7 +110,7 @@ final class VISCATests: XCTestCase {
         XCTAssertEqual(VISCA.responses(in: combined, hasHeader: false).map(\.response), [
             .acknowledgement(socket: 1), .completion(socket: 1), .error(socket: 0, code: 0x03),
         ])
-        var pt12x = CameraConfiguration()
+        let pt12x = CameraConfiguration()
         XCTAssertEqual(pt12x.generation, .pt12xSdiWhG2)
         XCTAssertThrowsError(try CameraCommand.preset(.recall, 90).prepared(for: pt12x)) { error in
             guard let camera = error as? CameraError, case .reservedPreset(let reason) = camera else {

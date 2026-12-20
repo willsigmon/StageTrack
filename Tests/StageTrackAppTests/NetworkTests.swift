@@ -211,6 +211,9 @@ final class NetworkTests: XCTestCase {
         let server = try LoopbackPeer(.udp)
         defer { server.close() }
         let client = try await server.connect(header: false)
+        // UDP only binds the loopback peer when the first datagram arrives.
+        try client.send(.inquiry(.panTilt))
+        try await server.wait { !server.packets.isEmpty }
         server.reply([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF])
         try await server.wait {
             server.events.contains(.reply(.acknowledgement(socket: 1))) &&
