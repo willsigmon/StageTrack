@@ -25,7 +25,6 @@ public enum CameraGeneration: String, CaseIterable, Codable, Sendable {
         case .autoGeneric, .ptzOpticsG3Move: return false
         }
     }
-}
 
     /// Commissioning starting points. The PT12X values match that camera's
     /// Gen 2 manual; they are not a measured motor curve.

@@ -375,13 +375,17 @@ final class ConsoleTests: XCTestCase {
         XCTAssertEqual(console.settings.tracking.framing, .head)
         console.focus(.automatic)
         XCTAssertEqual(console.issued.last, .focus(.automatic))
-        console.issued.removeAll()
-        console.choosePreset(90)
-        XCTAssertTrue(console.warning?.contains("Home") == true)
-        XCTAssertTrue(console.issued.isEmpty)
+        let blocked = OperatorConsole(store: nil)
+        blocked.choosePreset(90)
+        XCTAssertTrue(blocked.warning?.contains("Home") == true)
+        XCTAssertTrue(blocked.issued.isEmpty)
         console.choosePreset(3)
         try await Task.sleep(for: .milliseconds(2_000))
-        XCTAssertEqual(Array(console.issued.prefix(4)), [
+        let recall = console.issued.drop { command in
+            if case .focus = command { return true }
+            return false
+        }
+        XCTAssertEqual(Array(recall.prefix(4)), [
             .motionSyncSpeed(7), .motionSync(true), .presetSpeed(7), .preset(.recall, 3),
         ])
         XCTAssertEqual(console.issued.filter {
