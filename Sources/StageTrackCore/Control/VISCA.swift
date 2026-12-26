@@ -1,5 +1,11 @@
 import Foundation
 
+@MainActor
+public protocol CameraController: AnyObject {
+    func send(_ command: CameraCommand) throws
+    func shutdown() async
+}
+
 public enum VISCATransport: String, CaseIterable, Codable, Sendable {
     case udp, tcp
 }

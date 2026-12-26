@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 /// Turns Vision face and body rectangles into one head-sized box per person.

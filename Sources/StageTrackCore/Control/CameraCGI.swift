@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public enum CGICommand: Equatable, Sendable {
     case recall(Int), store(Int), home, stop, stopZoom, deviceInfo

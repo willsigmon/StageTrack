@@ -46,10 +46,12 @@ public struct SettingsStore: Sendable {
         self.url = url
     }
 
+#if os(macOS)
     public static var standard: Self {
         SettingsStore(url: URL.applicationSupportDirectory
             .appending(path: "StageTrack/settings.json"))
     }
+#endif
 
     public func load() throws -> AppSettings {
         guard FileManager.default.fileExists(atPath: url.path) else { return AppSettings() }

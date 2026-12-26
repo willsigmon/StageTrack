@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 /// All boxes, click points, offsets and masks use the displayed image's

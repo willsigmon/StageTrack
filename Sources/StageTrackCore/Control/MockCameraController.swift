@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 /// Coordinates are in uncropped frame units. The same affine transform drives

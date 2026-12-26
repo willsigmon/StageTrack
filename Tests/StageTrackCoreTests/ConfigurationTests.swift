@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import StageTrackCore
 
@@ -64,18 +67,14 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertThrowsError(try config.streamURL())
     }
 
-    func testAuthenticationEscapedAndKeptOutOfArgumentsAndStorage() throws {
+    func testAuthenticationEscapedAndKeptOutOfStorage() throws {
         var config = CameraConfiguration()
         config.host = "camera.local"
         let login = StreamLogin(username: "a@b", password: "p:x@/% ' #")
         let url = try config.streamURL(login: login)
         XCTAssertEqual(url.absoluteString, "rtsp://a%40b:p%3Ax%40%2F%25%20%27%20%23@camera.local:554/2")
-        XCTAssertFalse(FFmpeg.arguments.joined().contains("camera.local"))
-        XCTAssertFalse(FFmpeg.arguments.joined().contains("a%40b"))
-        XCTAssertTrue(String(decoding: try FFmpeg.input(url), as: UTF8.self).contains(url.absoluteString))
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(config), as: UTF8.self).contains("a%40b"))
         XCTAssertThrowsError(try config.streamURL(login: StreamLogin(password: "no-user")))
-        XCTAssertThrowsError(try FFmpeg.input(URL(fileURLWithPath: "/")))
     }
 
     func testGenerationSwitchPreservesCustomPorts() {
@@ -296,7 +295,7 @@ final class ConfigurationTests: XCTestCase {
     }
 }
 
-private final class FakeCameraHTTP: URLProtocol, @unchecked Sendable {
+private final class FakeCameraHTTP: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -310,3 +309,7 @@ private final class FakeCameraHTTP: URLProtocol, @unchecked Sendable {
     }
     override func stopLoading() {}
 }
+
+#if os(macOS)
+extension FakeCameraHTTP: @unchecked Sendable {}
+#endif

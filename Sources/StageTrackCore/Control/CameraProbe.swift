@@ -43,6 +43,7 @@ public enum CameraProbe {
         }
     }
 
+#if canImport(Network)
     @MainActor
     public static func inquire(_ configuration: CameraConfiguration, timeout: Duration = .seconds(3)) async -> ProbeResult {
         do {
@@ -80,11 +81,12 @@ public enum CameraProbe {
             return .failed(error.localizedDescription)
         }
     }
-}
 
-@MainActor
-private final class ReplySink {
-    var response: VISCAResponse?
-    var failure: String?
-    var sent = false
+    @MainActor
+    private final class ReplySink {
+        var response: VISCAResponse?
+        var failure: String?
+        var sent = false
+    }
+#endif
 }

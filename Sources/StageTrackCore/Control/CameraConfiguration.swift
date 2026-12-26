@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Network)
 import Network
+#else
+import Glibc
+#endif
 
 public enum CameraGeneration: String, CaseIterable, Codable, Sendable {
     /// PTZOptics 12X-SDI Gen 2, white. Ron Ray Taylor's confirmed camera.
@@ -187,10 +191,15 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
     }
 
     public static func validHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253, !host.utf8.contains(0) else { return false }
+#if canImport(Network)
         if IPv4Address(host) != nil || IPv6Address(host) != nil { return true }
-        guard !host.isEmpty, host.utf8.count <= 253, host.contains(where: { $0.isLetter }) else {
-            return false
-        }
+#else
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 || inet_pton(AF_INET6, host, &ipv6) == 1 { return true }
+#endif
+        guard host.contains(where: { $0.isLetter }) else { return false }
         return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
             (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
             label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
