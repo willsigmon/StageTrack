@@ -7,6 +7,36 @@ import XCTest
 /// and a monotonic test clock. No persisted settings or camera connection.
 final class OperatorFlowTests: XCTestCase {
     @MainActor
+    func testPresetSetupIsNotAShotAndCanBePreempted() async throws {
+        let console = OperatorConsole(store: nil)
+        let sample = try await SimulatorVideoSource().preview(at: 0, pose: CameraPose(), framing: .head)
+        console.accept(sample)
+        console.choosePreset(3)
+        XCTAssertNil(console.selectedPreset)
+        XCTAssertEqual(console.trackingDetail, "Preparing preset 3")
+        console.emergencyStop()
+        XCTAssertNil(console.preparingPreset)
+        XCTAssertNil(console.selectedPreset)
+        console.choosePreset(4)
+        console.toggleTracking()
+        XCTAssertNil(console.preparingPreset)
+        XCTAssertTrue(console.tracking)
+        console.pause()
+        console.choosePreset(5)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while console.preparingPreset != nil, .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(console.issued.contains(.preset(.recall, 3)))
+        XCTAssertFalse(console.issued.contains(.preset(.recall, 4)))
+        XCTAssertTrue(console.issued.contains(.preset(.recall, 5)))
+        XCTAssertEqual(console.selectedPreset, 5)
+        console.emergencyStop()
+        XCTAssertNil(console.selectedPreset)
+        await console.shutdown()
+    }
+
+    @MainActor
     func testColdStartLockHoldExpiryAndDeliberateRestart() async throws {
         var time = 10.0
         let console = OperatorConsole(store: nil, uptime: { time })

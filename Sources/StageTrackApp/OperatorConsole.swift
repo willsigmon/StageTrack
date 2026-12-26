@@ -94,6 +94,7 @@ final class OperatorConsole {
     private(set) var motionGeneration: UInt = 0
     private(set) var notice: String?
     private(set) var warning: String?
+    private(set) var preparingPreset: Int?
     private(set) var selectedPreset: Int?
     private(set) var position = ""
     private(set) var neuralEngine = false
@@ -452,6 +453,7 @@ extension OperatorConsole {
             notify(startBlocker)
             return
         }
+        cancelPresetSetup()
         motionGeneration &+= 1
         endManual()
         savingPreset = false
@@ -462,7 +464,7 @@ extension OperatorConsole {
 
     func pause() {
         savingPreset = false
-        presetTask?.cancel()
+        cancelPresetSetup()
         autofocusTask?.cancel()
         recallArmed = false
         recallSentAt = nil
@@ -488,6 +490,7 @@ extension OperatorConsole {
 
     func emergencyStop() {
         guard pendingCGI != .stop else { return }
+        selectedPreset = nil
         let wasMoving = velocity != .stopped
         let wasZooming: Bool
         if case .zoom = manual { wasZooming = true } else { wasZooming = false }
@@ -613,6 +616,7 @@ extension OperatorConsole {
             return
         }
         if !automatic { pause() }
+        selectedPreset = nil
         let message = save ? "Save requested for preset \(id)" : "Recall requested for preset \(id)"
         if !simulator && settings.camera.useCGIForPresets {
             sendCGI(save ? .store(id) : .recall(id), message: message)
@@ -623,11 +627,17 @@ extension OperatorConsole {
             }
         } else if save {
             guard issue(.preset(.set, id)) else { return }
+            selectedPreset = id
             notify(message)
         } else {
             beginRecall(id, owner: motionGeneration, message: message)
         }
-        selectedPreset = id
+    }
+
+    private func cancelPresetSetup() {
+        presetTask?.cancel()
+        presetTask = nil
+        preparingPreset = nil
     }
 
     /// Speed and Motion Sync go out before the recall, with a short gap so a
@@ -636,7 +646,8 @@ extension OperatorConsole {
         let plan = PresetTransition(speed: settings.camera.presetSpeed,
                                     motionSync: settings.camera.motionSync,
                                     recall: id).commands(for: settings.camera.generation)
-        presetTask?.cancel()
+        cancelPresetSetup()
+        preparingPreset = id
         presetTask = Task { [weak self] in
             for (index, command) in plan.enumerated() {
                 guard let self, self.motionGeneration == owner, self.canControl, !Task.isCancelled else { return }
@@ -644,6 +655,8 @@ extension OperatorConsole {
                 self.pendingCompletions += 1
                 let isRecall = index == plan.count - 1
                 if isRecall {
+                    self.preparingPreset = nil
+                    self.selectedPreset = id
                     self.recallSentAt = self.now
                     self.recallArmed = self.settings.camera.keepAutofocus
                     self.notify(message)
@@ -733,6 +746,7 @@ extension OperatorConsole {
             }
             return true
         } catch {
+            cancelPresetSetup()
             velocity = .stopped
             manual = nil
             motionGeneration &+= 1
@@ -847,7 +861,7 @@ extension OperatorConsole {
             }
             // Buffer full and cancelled are normal when a drive update overlaps
             // on a G2. The camera is alive; do not drop the link or the shot.
-            if selectedPreset == nil && (code == 0x03 || code == 0x04) { return }
+            if preparingPreset == nil && selectedPreset == nil && (code == 0x03 || code == 0x04) { return }
             pause()
             selectedPreset = nil
             showWarning(CameraError.rejected(code).localizedDescription)
@@ -956,6 +970,10 @@ extension OperatorConsole {
                 }
                 guard let self, self.sourceID == id, !Task.isCancelled else { return }
                 self.pendingCGI = nil
+                switch command {
+                case .store(let slot), .recall(let slot): self.selectedPreset = slot
+                default: break
+                }
                 self.notify(message)
             } catch {
                 guard let self, self.sourceID == id, !Task.isCancelled else { return }

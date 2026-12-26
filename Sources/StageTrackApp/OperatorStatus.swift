@@ -94,6 +94,7 @@ extension OperatorConsole {
         if !simulator && !controlReady { return control.label }
         if frame == nil { return source == .simulator ? "Preparing stage" : source.label }
         if manual != nil { return "Tracking paused" }
+        if let preparingPreset { return "Preparing preset \(preparingPreset)" }
         if sendingCGI { return "Request pending" }
         switch phase {
         case .holding: return "Last known position"
