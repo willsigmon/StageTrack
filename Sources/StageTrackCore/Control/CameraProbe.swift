@@ -15,8 +15,10 @@ public enum CameraProbe {
         switch result {
         case .reply(.panTilt(let pan, let tilt)):
             return "\(title) answered on \(transport) port \(configuration.port). Pan \(pan), tilt \(tilt). The test did not move the camera."
+        case .reply(.error(_, let code)):
+            return CameraError.rejected(code).localizedDescription + " Check the model and VISCA address."
         case .reply:
-            return "\(title) answered on \(transport) port \(configuration.port). The test did not move the camera."
+            return "No position in the VISCA reply. Check the camera address and protocol."
         case .timedOut:
             return timeoutMessage(configuration)
         case .failed(let reason):
@@ -53,7 +55,11 @@ public enum CameraProbe {
             client.onEvent = { event in
                 switch event {
                 case .reply(let response):
-                    if sink.response == nil { sink.response = response }
+                    guard sink.sent, sink.response == nil else { return }
+                    switch response {
+                    case .panTilt, .error: sink.response = response
+                    case .acknowledgement, .completion, .zoom: break
+                    }
                 case .failed(let reason):
                     sink.failure = reason
                 case .ready, .stopUnconfirmed, .reconnecting:
@@ -62,7 +68,7 @@ public enum CameraProbe {
             }
             client.start()
             let deadline = ContinuousClock.now + timeout
-            while sink.response == nil && sink.failure == nil && ContinuousClock.now < deadline {
+            while !Task.isCancelled && sink.response == nil && sink.failure == nil && ContinuousClock.now < deadline {
                 if client.isReady && !sink.sent {
                     do {
                         try client.send(.inquiry(.panTilt))
@@ -74,6 +80,7 @@ public enum CameraProbe {
                 try? await Task.sleep(for: .milliseconds(20))
             }
             await client.shutdown()
+            if Task.isCancelled { return .failed("Check cancelled.") }
             if let response = sink.response { return .reply(response) }
             if let failure = sink.failure { return .failed(failure) }
             return .timedOut

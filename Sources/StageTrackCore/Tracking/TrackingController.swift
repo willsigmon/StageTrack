@@ -26,6 +26,10 @@ public struct TrackingController {
     private var settleUntil: Double?
     public private(set) var isLocked = false
 
+    /// The actual match, not necessarily the first detection or the smoothed
+    /// reticle. A held box is a last known location, not a current observation.
+    public var observation: Person? { lostSince == nil ? previous : nil }
+
     public init() {}
 
     /// Lock the smallest eligible person under the pointer if boxes overlap.

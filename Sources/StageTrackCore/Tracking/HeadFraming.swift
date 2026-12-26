@@ -31,10 +31,11 @@ public enum HeadFraming {
     /// inside it. Faces with no body still count, so a tight face detection
     /// is enough to steer.
     public static func assemble(faces: [Person], bodies: [Person], upperBody: Bool) -> [Person] {
+        let faces = faces.filter(\.isUsableDetection)
         var used = Set<Int>()
         var people: [Person] = []
         people.reserveCapacity(bodies.count + faces.count)
-        for body in bodies {
+        for body in bodies where body.isUsableDetection {
             let match = faces.enumerated().filter { index, face in
                 !used.contains(index) && body.box.insetBy(dx: -0.01, dy: -0.01).contains(face.center)
             }.min { lhs, rhs in
@@ -59,6 +60,8 @@ public enum HeadFraming {
     /// Keep a usable box inside the image. A face clipped by the frame edge
     /// still produces a target instead of an empty intersection.
     public static func fitted(_ rect: CGRect) -> CGRect {
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite else { return .zero }
         let box = rect.intersection(image)
         guard box.width > 0.008, box.height > 0.008 else {
             let side = 0.04

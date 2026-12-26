@@ -26,6 +26,16 @@ public struct Person: Equatable, Sendable {
     }
 
     public var center: CGPoint { CGPoint(x: box.midX, y: box.midY) }
+
+    /// Validate before intersection or face/body matching. A rejected face
+    /// must not consume a usable body, and malformed geometry must not steer.
+    var isUsableDetection: Bool {
+        (0.45...1).contains(confidence) &&
+        box.origin.x.isFinite && box.origin.y.isFinite &&
+        box.size.width > 0 && box.size.width <= 1 &&
+        box.size.height > 0 && box.size.height <= 1 &&
+        box.maxX > 0 && box.minX < 1 && box.maxY > 0 && box.minY < 1
+    }
 }
 
 /// What the detector reports. Head is face-first, with the top of the body
@@ -93,8 +103,7 @@ public struct StageZone: Codable, Equatable, Sendable {
 
     public func includes(_ person: Person) -> Bool {
         let box = person.box
-        guard person.confidence >= 0.45, box.width > 0, box.height > 0,
-              box.width <= 1, box.height <= 1, rect.contains(person.center) else { return false }
+        guard person.isUsableDetection, rect.contains(person.center) else { return false }
         // Disallow foreground passers whose centers just graze the boundary.
         let overlap = rect.intersection(box)
         return overlap.width * overlap.height >= box.width * box.height * 0.60

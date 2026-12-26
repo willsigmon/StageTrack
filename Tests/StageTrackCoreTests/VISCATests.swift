@@ -2,6 +2,23 @@ import XCTest
 @testable import StageTrackCore
 
 final class VISCATests: XCTestCase {
+    func testInvalidEnvelopeCannotRescueAnEmbeddedPositionOrCompletion() {
+        let position: [UInt8] = [0x90, 0x50, 0, 0, 3, 4, 0xFF]
+        func header(_ size: UInt8, type: UInt8 = 17) -> [UInt8] { [1, type, 0, size, 0, 0, 0, 4] }
+        let malformed: [[UInt8]] = [
+            position, header(3) + position, header(7, type: 16) + position,
+            header(8) + [42] + position, header(8) + position + [0],
+        ]
+        for packet in malformed {
+            XCTAssertTrue(VISCA.responses(in: Data(packet), hasHeader: true).isEmpty, "\(packet)")
+        }
+        let pair = Data(header(6) + [0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF])
+        let valid = VISCA.responses(in: pair, hasHeader: true)
+        XCTAssertEqual(valid.map(\.sequence), [4, 4])
+        XCTAssertEqual(valid.map(\.response), [.acknowledgement(socket: 1), .completion(socket: 1)])
+        XCTAssertTrue(VISCA.responses(in: Data([0] + position), hasHeader: false).isEmpty)
+    }
+
     private func verify(_ command: CameraCommand, _ bytes: [UInt8], inquiry: Bool = false,
                         file: StaticString = #filePath, line: UInt = #line) throws {
         let type: UInt8 = inquiry ? 0x10 : 0

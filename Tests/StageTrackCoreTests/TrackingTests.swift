@@ -14,6 +14,27 @@ private var settings: TrackingSettings {
 }
 
 final class TrackingTests: XCTestCase {
+    func testObservationFollowsTheLockedHeadAndClearsDuringAHold() {
+        var tracker = TrackingController()
+        let other = person(0.32)
+        var speaker = person(0.72)
+        speaker.anchor = .face
+        let zone = StageZone.pt12xStage
+        XCTAssertTrue(tracker.lock(at: speaker.center, people: [other, speaker], zone: zone))
+        XCTAssertEqual(tracker.observation, speaker)
+        speaker.anchor = .body
+        _ = tracker.update(people: [other, speaker], at: 1, settings: settings, zone: zone)
+        XCTAssertEqual(tracker.observation, speaker)
+        let hold = tracker.update(people: [other], at: 1.2, settings: settings, zone: zone)
+        XCTAssertEqual(hold.phase, .holding)
+        XCTAssertNotNil(hold.target)
+        XCTAssertNil(tracker.observation)
+        _ = tracker.update(people: [speaker], at: 1.3, settings: settings, zone: zone)
+        XCTAssertEqual(tracker.observation, speaker)
+        tracker.releaseLock()
+        XCTAssertNil(tracker.observation)
+    }
+
     func testStationaryNoiseGeneratesNoCommands() {
         var tracker = TrackingController()
         for i in 0..<300 {

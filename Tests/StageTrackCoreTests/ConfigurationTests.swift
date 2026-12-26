@@ -6,6 +6,15 @@ import XCTest
 @testable import StageTrackCore
 
 final class ConfigurationTests: XCTestCase {
+    func testProbeDoesNotDescribeAnAckOrRejectionAsAPosition() {
+        let camera = CameraConfiguration()
+        let ack = CameraProbe.describe(.reply(.acknowledgement(socket: 1)), configuration: camera)
+        XCTAssertTrue(ack.localizedCaseInsensitiveContains("no position"))
+        let denied = CameraProbe.describe(.reply(.error(socket: 0, code: 0x41)), configuration: camera)
+        XCTAssertTrue(denied.localizedCaseInsensitiveContains("rejected"))
+        XCTAssertFalse(denied.contains("answered"))
+    }
+
     func testCGIPathsAndBounds() throws {
         let base = "http://10.1.2.3/cgi-bin/"
         XCTAssertEqual(try CGICommand.home.url(host: "10.1.2.3").absoluteString, base + "ptzctrl.cgi?ptzcmd&home")
