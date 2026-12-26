@@ -6,6 +6,28 @@ import XCTest
 @testable import StageTrackCore
 
 final class ConfigurationTests: XCTestCase {
+    func testCustomEndpointCannotSilentlyUseAnInvalidHostPortOrOversizedStream() throws {
+        var camera = CameraConfiguration()
+        camera.stream = .custom
+        let base = "rtsp://127.0.0.1"
+        let huge = String(repeating: "x", count: 10_000)
+        let invalid = [
+            base + ":/1", base + ":999999999999999999999/1", base + ":65536/1", base + ":0/1",
+            "rtsp://127.0.0.999/main", "rtsp://x%2Fy/main", base + "/a\u{0}b", base + "/" + huge
+        ]
+        for (index, text) in invalid.enumerated() {
+            camera.customURL = text
+            XCTAssertThrowsError(try camera.streamURL(), "Malformed endpoint \(index)")
+            XCTAssertTrue(camera.persistable.customURL.isEmpty, "Invalid endpoint \(index) should not persist")
+        }
+        for text in ["rtsp://[::1]:554/main", "rtsp://[::1]/main", base + ":65535/live"] {
+            camera.customURL = text
+            XCTAssertEqual(try camera.streamURL().absoluteString, text)
+            XCTAssertEqual(camera.persistable.customURL, text)
+        }
+        XCTAssertThrowsError(try camera.streamURL(login: .init(username: "local", password: huge)))
+    }
+
     func testImportedInvalidFallbackCannotTurnIntoAPermissionForAnotherShot() {
         for slot in [Int.min, -1, 90, 95, 99, 255, .max] {
             var imported = AppSettings()

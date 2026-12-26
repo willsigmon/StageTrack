@@ -236,16 +236,36 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         stream == .custom ? URLComponents(string: customURL)?.host : host
     }
 
+    /// Match the decoder's limit before replacing a working session, including
+    /// any percent-encoded login. Use the same checks for a pasted URL on disk.
+    static let streamByteLimit = 3072
+
+    private var customStream: URLComponents? {
+        let prefix = "rtsp://"
+        guard customURL.utf8.count <= Self.streamByteLimit,
+              customURL.prefix(prefix.count).lowercased() == prefix,
+              customURL.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !customURL.utf8.contains(where: { $0 < 32 || $0 == 127 }),
+              let parts = URLComponents(string: customURL), let host = parts.host,
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              let url = parts.url, url.absoluteString.utf8.count <= Self.streamByteLimit else { return nil }
+        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        guard Self.validHost(bare) else { return nil }
+        // Foundation can report nil for both an absent port and an overflowing
+        // one. Only an actually absent port may use RTSP's default.
+        let authority = customURL.dropFirst(prefix.count).prefix { $0 != "/" && $0 != "?" }.lowercased()
+        let endpoint = bare.contains(":") ? "[\(bare.lowercased())]" : bare.lowercased()
+        if authority != endpoint {
+            guard authority.hasPrefix(endpoint + ":"), let port = parts.port, port > 0,
+                  Self.parsePort(String(authority.dropFirst(endpoint.count + 1))) == port else { return nil }
+        }
+        return parts
+    }
+
     public func streamURL(login: StreamLogin = StreamLogin()) throws -> URL {
         var parts = URLComponents()
         if stream == .custom {
-            guard let custom = URLComponents(string: customURL),
-                  custom.scheme?.lowercased() == "rtsp", let host = custom.host, !host.isEmpty,
-                  custom.user == nil, custom.password == nil, custom.fragment == nil,
-                  (1...65535).contains(custom.port ?? 554),
-                  customURL.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
-                throw CameraError.invalidStream
-            }
+            guard let custom = customStream else { throw CameraError.invalidStream }
             parts = custom
         } else {
             guard Self.validHost(host), (1...65535).contains(rtspPort) else {
@@ -263,7 +283,9 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         } else if !login.password.isEmpty {
             throw CameraError.invalidCredentials
         }
-        guard let url = parts.url else { throw CameraError.invalidStream }
+        guard let url = parts.url, url.absoluteString.utf8.count <= Self.streamByteLimit else {
+            throw CameraError.invalidStream
+        }
         return url
     }
 
@@ -273,10 +295,7 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         if !Self.validHost(host) { safe.host = "" }
         safe.viscaAddress = min(7, max(1, viscaAddress))
         safe.presetSpeed = min(24, max(1, presetSpeed))
-        if let url = URLComponents(string: customURL), url.scheme?.lowercased() == "rtsp",
-           url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil {
-            return safe
-        }
+        if let url = customStream, url.query == nil { return safe }
         safe.customURL = ""
         return safe
     }
