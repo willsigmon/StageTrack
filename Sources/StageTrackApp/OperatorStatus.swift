@@ -44,6 +44,17 @@ extension OperatorConsole {
         return control.needsAttention ? "\(control.label). Open Camera to check the connection." : nil
     }
 
+    var controlDestination: String? {
+        let active = settings.camera
+        if simulator {
+            guard active.generation != draft.generation ||
+                active.invertPanTilt != draft.invertPanTilt else { return nil }
+            return "Simulating \(active.generation.title). Camera edits have not been applied."
+        }
+        return "Controls target \(active.host) (\(active.generation.title)). " +
+            "Model, connection and direction changes apply on reconnect."
+    }
+
     var connectionProblem: String? {
         if let problem = draft.controlProblem { return problem }
         if draft.stream != .custom && !(1...65535).contains(draft.rtspPort) {
@@ -66,6 +77,7 @@ extension OperatorConsole {
         }
         if phase == .holding { return "Wait for the person to return or release the lock." }
         if !canControl { return "Open Camera and read position to check VISCA." }
+        if changingFraming { return "Wait for the first frame in the new framing mode." }
         if !hasFreshFrame { return "Wait for a fresh video frame." }
         return nil
     }
@@ -90,12 +102,13 @@ extension OperatorConsole {
     }
 
     var trackingDetail: String {
-        if editingZone { return "Tracking paused" }
         if !simulator && !controlReady { return control.label }
+        if editingZone { return "Tracking paused" }
         if frame == nil { return source == .simulator ? "Preparing stage" : source.label }
         if manual != nil { return "Tracking paused" }
         if let preparingPreset { return "Preparing preset \(preparingPreset)" }
         if sendingCGI { return "Request pending" }
+        if changingFraming { return "Updating framing" }
         switch phase {
         case .holding: return "Last known position"
         case .lockLost: return "Release or relock"

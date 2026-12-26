@@ -132,6 +132,9 @@ final class CameraSessionTests: XCTestCase {
             XCTAssertTrue(console.info.isEmpty)
             console.selectGeneration(.autoGeneric)
             console.setInvertPanTilt(true)
+            console.draft.host = "unapplied.invalid"
+            XCTAssertTrue(console.controlDestination?.contains(config.host) == true)
+            XCTAssertFalse(console.controlDestination?.contains(console.draft.host) == true)
             XCTAssertEqual(console.settings.camera, config, "Editing a live draft must not change outgoing commands")
             console.draft = config
             console.toggleTracking()
@@ -207,6 +210,9 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertFalse(console.savingPreset)
         XCTAssertTrue(console.control.needsAttention)
         XCTAssertEqual(console.trackingDetail, "No VISCA reply")
+        console.editZone(true)
+        XCTAssertEqual(console.trackingDetail, "No VISCA reply", "A fault must stay visible even while editing")
+        console.editZone(false)
         XCTAssertFalse(console.canJog)
         XCTAssertNil(console.manual)
         XCTAssertEqual(console.velocity, .stopped)

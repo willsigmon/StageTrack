@@ -68,6 +68,7 @@ final class OperatorConsole {
     private var pendingCGI: CGICommand?
     var sendingCGI: Bool { pendingCGI != nil }
     private(set) var frame: PreviewFrame?
+    private var analyzedFraming: FramingMode?
     private(set) var fps = 0
     private(set) var timing: PreviewTiming?
     private(set) var tracking = false {
@@ -152,7 +153,13 @@ final class OperatorConsole {
         warning = loadError
     }
 
-    var people: [Person] { (frame?.people ?? []).filter(settings.zone.includes) }
+    // Keep video visible during a mode change, but don't let an old head
+    // box become the lock for a full-body shot (or vice versa).
+    var changingFraming: Bool { frame != nil && analyzedFraming != settings.tracking.framing }
+    var people: [Person] {
+        guard let frame, !changingFraming else { return [] }
+        return frame.people.filter(settings.zone.includes)
+    }
     var canControl: Bool { !switching && !closed && pendingCGI != .stop && (simulator || controlReady) }
     var canJog: Bool { canControl && source.hasVideo && (simulator || hasFreshFrame) }
     var canRecall: Bool { !switching && !closed && !sendingCGI && (canControl || settings.camera.useCGIForPresets) }
@@ -338,6 +345,7 @@ extension OperatorConsole {
         }
         let current: SourceState = simulator ? .simulator : .live
         if source != current { source = current }
+        analyzedFraming = settings.tracking.framing
         frame = next
         if frameCount == 0 { fpsStart = time }
         frameCount += 1
@@ -514,7 +522,7 @@ extension OperatorConsole {
     }
 
     func lock(at point: CGPoint) {
-        guard !editingZone, hasFreshFrame else { return }
+        guard !editingZone, !changingFraming, hasFreshFrame else { return }
         if locked, phase == .fallback {
             guard people.contains(where: { $0.box.contains(point) }), settings.zone.rect.contains(point) else { return }
             pause()

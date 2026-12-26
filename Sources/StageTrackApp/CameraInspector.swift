@@ -40,8 +40,8 @@ struct CameraInspector: View {
         SectionLine()
         VStack(alignment: .leading, spacing: 12) {
             Text("Camera control").font(Desk.heading)
-            if !console.simulator {
-                Text("Model, connection and direction changes apply on reconnect.")
+            if let destination = console.controlDestination {
+                Text(destination)
                     .font(Desk.detail).foregroundStyle(Desk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

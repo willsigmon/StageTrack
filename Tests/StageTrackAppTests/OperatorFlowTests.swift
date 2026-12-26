@@ -7,6 +7,32 @@ import XCTest
 /// and a monotonic test clock. No persisted settings or camera connection.
 final class OperatorFlowTests: XCTestCase {
     @MainActor
+    func testChangingFramingRetainsVideoButRetiresThePreviousDetections() async throws {
+        let console = OperatorConsole(store: nil)
+        let renderer = SimulatorVideoSource()
+        let head = try await renderer.preview(at: 0, pose: CameraPose(), framing: .head)
+        console.accept(head)
+        let person = try XCTUnwrap(console.people.first)
+        console.lock(at: person.center)
+        console.toggleTracking()
+        console.settings.tracking.framing = .fullBody
+        XCTAssertNotNil(console.frame)
+        XCTAssertTrue(console.people.isEmpty)
+        XCTAssertFalse(console.canStart)
+        XCTAssertEqual(console.trackingDetail, "Updating framing")
+        console.lock(at: person.center)
+        console.toggleTracking()
+        XCTAssertFalse(console.locked)
+        XCTAssertFalse(console.tracking)
+        let body = try await renderer.preview(at: 0, pose: CameraPose(), framing: .fullBody)
+        console.accept(body)
+        XCTAssertTrue(console.canStart)
+        XCTAssertFalse(console.tracking)
+        XCTAssertEqual(console.people, body.people)
+        await console.shutdown()
+    }
+
+    @MainActor
     func testPresetSetupIsNotAShotAndCanBePreempted() async throws {
         let console = OperatorConsole(store: nil)
         let sample = try await SimulatorVideoSource().preview(at: 0, pose: CameraPose(), framing: .head)
