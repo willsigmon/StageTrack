@@ -73,10 +73,13 @@ struct StageTrackApp: App {
                     .keyboardShortcut(.escape, modifiers: [])
                 Button("Toggle tracking") { delegate.console.toggleTracking() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
+                    .disabled(!delegate.console.tracking && !delegate.console.canStart)
                 Button("Return home") { delegate.console.home() }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
+                    .disabled(!delegate.console.canRecall)
                 Button("Autofocus") { delegate.console.focus(.automatic) }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .disabled(!delegate.console.canControl)
                 Divider()
                 Button("Camera settings") { delegate.console.showPage(.camera) }
                     .keyboardShortcut(",", modifiers: .command)

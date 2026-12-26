@@ -119,7 +119,7 @@ private struct TrackingInspector: View {
                         console.settings.tracking.fallbackPreset = VISCA.nearestUsablePreset(
                             newValue, limit: limit, generation: generation, towardHigher: newValue > current)
                     }
-                ), in: 0...console.draft.generation.defaults.maxPreset) {
+                ), in: 0...console.settings.camera.presetLimit) {
                     let index = console.settings.tracking.fallbackPreset
                     LabeledContent("Fallback", value: "\(index)  \(fallbackName(index))")
                 }
@@ -128,7 +128,7 @@ private struct TrackingInspector: View {
         SectionLine()
         Button("Reset tracking settings") {
             console.pause()
-            console.settings.tracking = console.draft.generation.defaults.recommendedTracking
+            console.settings.tracking = console.settings.camera.generation.defaults.recommendedTracking
         }
         .buttonStyle(.link)
         .help("Restore this camera profile's stage-tracking starting point")
@@ -170,7 +170,7 @@ private struct ZoneInspector: View {
             Adjustment("Top", value: edge(\.top, 0...max(0, zone.bottom - 0.05)), range: 0...1)
             Adjustment("Bottom", value: edge(\.bottom, min(1, zone.top + 0.05)...1), range: 0...1)
             Button("Reset stage zone") {
-                console.settings.zone = console.draft.generation.defaults.recommendedZone
+                console.settings.zone = console.settings.camera.generation.defaults.recommendedZone
                 console.settings.overlays.zone = true
             }
             .buttonStyle(.link)

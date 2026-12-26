@@ -16,7 +16,7 @@ public enum CameraProbe {
         case .reply(.panTilt(let pan, let tilt)):
             return "\(title) answered on \(transport) port \(configuration.port). Pan \(pan), tilt \(tilt). The test did not move the camera."
         case .reply(.error(_, let code)):
-            return CameraError.rejected(code).localizedDescription + " Check the model and VISCA address."
+            return CameraError.rejected(code).localizedDescription
         case .reply:
             return "No position in the VISCA reply. Check the camera address and protocol."
         case .timedOut:

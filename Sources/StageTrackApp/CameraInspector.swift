@@ -19,9 +19,14 @@ struct CameraInspector: View {
             }
             if !console.simulator {
                 Text(console.controlStatus)
-                    .foregroundStyle(console.controlReady ? Desk.lock : Desk.warning)
+                    .foregroundStyle(console.controlReady ? Desk.lock :
+                        (console.control.needsAttention ? Desk.warning : Desk.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Text(console.position).font(Desk.meter).foregroundStyle(Desk.secondary)
+                    Text(console.position.isEmpty ? "No position" : console.position)
+                        .font(Desk.meter).foregroundStyle(Desk.secondary)
+                        .accessibilityLabel("Last reported camera position")
+                        .accessibilityValue(console.position.isEmpty ? "Unavailable" : console.position)
                     Spacer()
                     Button("Read position") { console.inquirePosition() }
                         .disabled(console.switching)
@@ -35,6 +40,11 @@ struct CameraInspector: View {
         SectionLine()
         VStack(alignment: .leading, spacing: 12) {
             Text("Camera control").font(Desk.heading)
+            if !console.simulator {
+                Text("Model, connection and direction changes apply on reconnect.")
+                    .font(Desk.detail).foregroundStyle(Desk.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             field("Model") {
                 Menu {
                     Picker("Model", selection: Binding(get: { console.draft.generation }, set: { console.selectGeneration($0) })) {
@@ -88,7 +98,7 @@ struct CameraInspector: View {
                 set: { console.setInvertPanTilt($0) }
             ))
             .help("For a ceiling-mounted camera whose picture is already flipped in the camera menu. Reverses pan and tilt commands only. Does not flip the picture ProPresenter is streaming.")
-            if console.draft.generation.usesG2PresetMotion {
+            if console.settings.camera.generation.usesG2PresetMotion {
                 Adjustment("Preset transition", value: Binding(
                     get: { Double(console.settings.camera.presetSpeed) },
                     set: { console.setPresetSpeed(Int($0.rounded())) }
@@ -139,18 +149,25 @@ struct CameraInspector: View {
                 }
                 .padding(.top, 8)
             }
-            if let notice = FFmpeg.lookup().notice {
+            let decoderProblem = FFmpeg.lookup().notice
+            let problem = console.connectionProblem
+            if let notice = decoderProblem {
                 Text(notice)
+                    .foregroundStyle(Desk.warning).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem, !console.draft.host.isEmpty {
+                Label(problem, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(Desk.warning).fixedSize(horizontal: false, vertical: true)
             }
             Button { Task { await console.connect() } } label: {
                 Text(console.simulator ? "Connect camera" : "Apply and reconnect")
-                    .font(Desk.heading).frame(maxWidth: .infinity).frame(height: 36)
+                    .font(Desk.heading).frame(maxWidth: .infinity).frame(height: 44)
             }
             .buttonStyle(KeyStyle(prominent: true))
-            .disabled(console.switching || console.probing || console.draft.host.isEmpty ||
-                      (console.draft.stream == .custom && console.draft.customURL.isEmpty))
-            Text("Connects with tracking paused. Changes take effect on connection.")
+            .disabled(console.switching || console.probing || problem != nil || decoderProblem != nil)
+            .accessibilityHint(problem ?? decoderProblem ?? "Connects with tracking paused.")
+            Text(console.draft.host.isEmpty ?
+                "Enter the camera IP or hostname to connect." : "Connects with tracking paused.")
                 .font(Desk.detail).foregroundStyle(Desk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -164,7 +181,7 @@ struct CameraInspector: View {
                 Button(console.probing ? "Checking…" : "Test camera") {
                     Task { await console.testConnection() }
                 }
-                .disabled(console.probing || console.draft.host.isEmpty)
+                .disabled(console.switching || console.probing || console.draft.controlProblem != nil)
                 .help("Read-only check of HTTP device info and VISCA position. Does not move the camera or open RTSP.")
             }
             if !console.info.isEmpty {
@@ -192,11 +209,26 @@ struct CameraInspector: View {
     private func port(_ title: String, value: Binding<Int>, label: String) -> some View {
         HStack(spacing: 8) {
             Text(title).fixedSize()
-            TextField("Port", text: Binding(
-                get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
-                set: { value.wrappedValue = Int($0.filter(\.isNumber).prefix(5)) ?? 0 }))
-                .frame(width: 54)
+            PortField(value: value)
                 .accessibilityLabel(label)
         }
+    }
+}
+
+/// Keep invalid input visible for correction instead of silently extracting
+/// some of its digits. A profile or transport change may reset the bound port.
+private struct PortField: View {
+    @Binding var value: Int
+    @State private var entry = ""
+
+    var body: some View {
+        TextField("Port", text: Binding(
+            get: { value == 0 ? entry : String(value) },
+            set: {
+                entry = $0
+                value = CameraConfiguration.parsePort($0)
+            }))
+            .frame(width: 54)
+            .accessibilityHint("Enter a port from 1 to 65535.")
     }
 }

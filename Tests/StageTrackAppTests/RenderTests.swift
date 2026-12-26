@@ -76,5 +76,30 @@ final class RenderTests: XCTestCase {
         try await capture("narrow-camera", width: 780, height: 720)
         try await capture("camera-configured", width: 1300, height: 848)
         await console.shutdown()
+
+        // Use deterministic observations, independent of renderer cadence.
+        // Simulate a slow local frame, a hold, expiry, and simultaneous faults.
+        var time = 10.0
+        let demo = OperatorConsole(store: nil, uptime: { time })
+        host.rootView = ConsoleView(console: demo).ignoresSafeArea(.container, edges: .top)
+        demo.settings.tracking.lostHold = 0.5
+        let sample = try await SimulatorVideoSource().preview(at: 0, pose: CameraPose(), framing: .head)
+        let subject = try XCTUnwrap(sample.people.first)
+        demo.accept(PreviewFrame(image: sample.image, people: [subject], receivedAt: time - 0.35))
+        demo.lock(at: subject.center)
+        demo.toggleTracking()
+        try await capture("narrow-slow", width: Desk.minWidth, height: Desk.minHeight)
+        demo.accept(PreviewFrame(image: sample.image, people: [], receivedAt: time))
+        XCTAssertEqual(demo.phase, .holding)
+        try await capture("hold")
+        time += 0.5
+        demo.accept(PreviewFrame(image: sample.image, people: [subject], receivedAt: time))
+        XCTAssertEqual(demo.phase, .lockLost)
+        demo.settings.overlays.telemetry = false
+        try await capture("narrow-expired", width: Desk.minWidth, height: Desk.minHeight)
+        demo.checkFreshness(at: time + 1)
+        demo.showWarning("Stop not confirmed. Verify motion at the camera before continuing.")
+        try await capture("narrow-stall", width: Desk.minWidth, height: Desk.minHeight)
+        await demo.shutdown()
     }
 }

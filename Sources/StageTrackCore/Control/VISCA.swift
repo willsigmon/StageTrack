@@ -72,7 +72,8 @@ public enum CameraError: Error, LocalizedError, Equatable, Sendable {
         case .invalidAddress: return "Check the camera host, VISCA address (1–7) and port (1–65535)."
         case .malformedResponse: return "Unexpected camera reply. Check the model and protocol."
         case .notReady: return "Camera control is not connected. Check the port and reconnect."
-        case .rejected(let code): return String(format: "Camera rejected a command (VISCA %02X).", code)
+        case .rejected(let code):
+            return String(format: "Camera rejected a command (VISCA %02X). Check the model and VISCA address.", code)
         case .http(let code): return "Camera HTTP request failed (\(code)). Check CGI support and access."
         case .invalidStream: return "Enter an rtsp:// URL without credentials. Use the login fields for authentication."
         case .invalidCredentials: return "Enter the RTSP username for this password."

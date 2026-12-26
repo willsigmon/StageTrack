@@ -11,7 +11,7 @@ enum SourceState: Equatable {
         case .simulator: return "Simulator"
         case .connecting: return "Connecting"
         case .live: return "RTSP connected"
-        case .interrupted: return "Reconnecting"
+        case .interrupted: return "Video interrupted"
         case .failed: return "No video"
         }
     }
@@ -42,10 +42,9 @@ final class OperatorConsole {
     }
     var draft: CameraConfiguration {
         didSet {
-            if oldValue.host != draft.host || oldValue.httpPort != draft.httpPort ||
-                oldValue.generation != draft.generation || oldValue.transport != draft.transport ||
-                oldValue.port != draft.port {
+            if oldValue != draft {
                 info = ""
+                probeRevision &+= 1
             }
             // Never carry a hidden login to a newly entered camera.
             if oldValue.streamHost != draft.streamHost { login = StreamLogin() }
@@ -61,15 +60,16 @@ final class OperatorConsole {
     private(set) var source: SourceState = .simulator
     private(set) var simulator = true
     private(set) var switching = false
-    private(set) var controlReady = false
-    private(set) var controlStatus = "Simulated controls"
+    private(set) var control: ControlState = .simulator
+    var controlReady: Bool { control == .ready }
+    var controlStatus: String { control.message }
     private(set) var info = ""
     private(set) var probing = false
     private var pendingCGI: CGICommand?
     var sendingCGI: Bool { pendingCGI != nil }
     private(set) var frame: PreviewFrame?
     private(set) var fps = 0
-    private(set) var latency = 0
+    private(set) var timing: PreviewTiming?
     private(set) var tracking = false {
         didSet {
             guard tracking != oldValue else { return }
@@ -87,6 +87,7 @@ final class OperatorConsole {
     private(set) var phase: TrackingPhase = .searching
     private(set) var locked = false
     private(set) var target: CGRect?
+    private(set) var targetAnchor: HeadAnchor?
     private(set) var velocity = Velocity.stopped
     private(set) var manual: Jog?
     // A new owner invalidates held keys, pad gestures and pending nudge releases.
@@ -109,6 +110,7 @@ final class OperatorConsole {
     @ObservationIgnored private var cgiTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var sourceID = 0
+    @ObservationIgnored private var probeRevision = 0
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var controller: any CameraController
     @ObservationIgnored private var video: FFmpegVideoSource?
@@ -117,7 +119,6 @@ final class OperatorConsole {
     @ObservationIgnored private var fpsStart = 0.0
     @ObservationIgnored private var panTiltPosition = ""
     @ObservationIgnored private var zoomPosition = ""
-    @ObservationIgnored private var lastFrameTime: Double?
     @ObservationIgnored private var lastReplyTime: Double?
     @ObservationIgnored private var probeTime: Double?
     @ObservationIgnored private var presetTask: Task<Void, Never>?
@@ -125,13 +126,16 @@ final class OperatorConsole {
     @ObservationIgnored private var recallArmed = false
     @ObservationIgnored private var recallSentAt: Double?
     @ObservationIgnored private var pendingCompletions = 0
+    @ObservationIgnored private let uptime: () -> TimeInterval
 
     /// A G2 often stays quiet while a slow preset runs, and UDP drops replies.
     /// Reconnect handles a closed socket; this probe is only the backstop.
     static let controlQuietInterval: TimeInterval = 8
     static let controlProbeGrace: TimeInterval = 5
 
-    init(store: SettingsStore? = .standard) {
+    init(store: SettingsStore? = .standard,
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.uptime = uptime
         var initial = AppSettings()
         var loadError: String?
         do {
@@ -149,25 +153,19 @@ final class OperatorConsole {
 
     var people: [Person] { (frame?.people ?? []).filter(settings.zone.includes) }
     var canControl: Bool { !switching && !closed && pendingCGI != .stop && (simulator || controlReady) }
-    var canJog: Bool { canControl && source.hasVideo }
+    var canJog: Bool { canControl && source.hasVideo && (simulator || hasFreshFrame) }
     var canRecall: Bool { !switching && !closed && !sendingCGI && (canControl || settings.camera.useCGIForPresets) }
-    var canStart: Bool { canJog && frame != nil && !sendingCGI && !editingZone }
-    var trackingStatus: String {
-        if manual != nil { return "Manual override" }
-        if phase == .lockLost { return "Lock lost" }
-        if !tracking { return locked ? "Paused · Locked" : "Tracking paused" }
-        switch phase {
-        case .following: return locked ? "Following lock" : "Auto tracking"
-        case .searching: return "Looking for a person"
-        case .holding: return "Holding shot"
-        case .fallback: return "Wide fallback"
-        case .lockLost: return "Lock lost"
-        }
+    var canStart: Bool { startBlocker == nil }
+    var hasFreshFrame: Bool {
+        guard let frame else { return false }
+        return PreviewTiming(receivedAt: frame.receivedAt, now: now) != nil
     }
+    private var now: Double { uptime() }
+}
 
-    private static let staleAfter: TimeInterval = 0.55
-    private var now: Double { ProcessInfo.processInfo.systemUptime }
+// MARK: - Preview and session ownership
 
+extension OperatorConsole {
     func start() {
         guard !closed, frameTask == nil else { return }
         startSimulator()
@@ -190,7 +188,7 @@ final class OperatorConsole {
     }
 
     func connect() async {
-        guard !switching, !closed else { return }
+        guard !switching, !closed, !probing else { return }
         let config = draft
         do {
             try config.validateControl()
@@ -208,10 +206,10 @@ final class OperatorConsole {
             let client = try VISCAClient(configuration: config)
             await retireSource()
             guard !closed else { return }
-            settings.camera = config
+            applyCamera(config)
             simulator = false
             source = .connecting
-            controlStatus = "Connecting VISCA…"
+            control = .connecting
             controller = client
             video = stream
             let id = sourceID
@@ -240,11 +238,11 @@ final class OperatorConsole {
         simulator = true
         switching = false
         source = .simulator
-        controlStatus = "Simulated controls"
+        control = .simulator
         let renderer = SimulatorVideoSource()
         let id = sourceID
         frameTask = Task { [weak self] in
-            let start = ProcessInfo.processInfo.systemUptime
+            guard let start = self?.now else { return }
             var previous = start
             while !Task.isCancelled {
                 guard let self, self.sourceID == id else { break }
@@ -252,9 +250,10 @@ final class OperatorConsole {
                 mock.advance(seconds: min(0.1, time - previous))
                 previous = time
                 do {
-                    let result = try await renderer.preview(at: time - start, pose: mock.pose,
-                                                            framing: self.settings.tracking.framing)
+                    let framing = self.settings.tracking.framing
+                    let result = try await renderer.preview(at: time - start, pose: mock.pose, framing: framing)
                     guard !Task.isCancelled, self.sourceID == id else { break }
+                    guard framing == self.settings.tracking.framing else { continue }
                     self.accept(result)
                 } catch {
                     self.videoLost(.failed(error.localizedDescription))
@@ -306,37 +305,38 @@ final class OperatorConsole {
     }
 
     func checkFreshness(at time: Double) {
-        guard let received = lastFrameTime, time - received > Self.staleAfter else { return }
+        guard let frame, time - frame.receivedAt > PreviewTiming.staleAfter else { return }
         videoLost(.interrupted("Preview stalled. Tracking paused. Waiting for fresh video."))
     }
 
     private func videoLost(_ state: SourceState) {
-        savingPreset = false
-        if tracking || manual != nil || locked { pause() }
-        else { motionGeneration &+= 1 } // Opposing keys may be held at zero velocity.
+        // Cancel queued preset setup, focus and held keys even at zero speed.
+        // pause() deliberately preserves an in-flight emergency stop.
+        pause()
+        selectedPreset = nil
         frame = nil
         source = state
-        lastFrameTime = nil
         fps = 0
         frameCount = 0
-        latency = 0
+        timing = nil
     }
 
     func accept(_ next: PreviewFrame) {
         let time = now
         guard !closed, !switching else { return }
-        guard time - next.receivedAt <= Self.staleAfter else {
+        guard next.receivedAt >= (frame?.receivedAt ?? 0),
+              let measurement = PreviewTiming(receivedAt: next.receivedAt, now: time,
+                                              wasDelayed: timing?.delayed == true) else {
             videoLost(.interrupted("Video processing is behind. Waiting for a fresh frame."))
             return
         }
         // A fresh frame can win a race with the watchdog after a stall.
         // Pause even in that case instead of silently reusing old motion.
-        if let prior = lastFrameTime, next.receivedAt - prior > Self.staleAfter {
+        if let prior = frame?.receivedAt, next.receivedAt - prior > PreviewTiming.staleAfter {
             videoLost(.interrupted("Video interrupted. Tracking paused."))
         }
         let current: SourceState = simulator ? .simulator : .live
         if source != current { source = current }
-        lastFrameTime = next.receivedAt
         frame = next
         if frameCount == 0 { fpsStart = time }
         frameCount += 1
@@ -344,13 +344,16 @@ final class OperatorConsole {
             fps = Int((Double(frameCount - 1) / (time - fpsStart)).rounded())
             frameCount = 0
         }
-        latency = Int(max(0, time - next.receivedAt) * 1_000)
+        timing = measurement
         guard tracking || locked else { return }
         let output = tracker.update(people: next.people, at: time, settings: settings.tracking,
                                     zone: settings.zone, profile: settings.camera.generation,
                                     driving: tracking && !sendingCGI)
         target = output.target
+        targetAnchor = tracker.observation?.anchor
         phase = output.phase
+        // Keep the expired selection until the operator releases or replaces
+        // it, but neither action may resume motion without a fresh Start.
         if tracking, let command = output.command {
             if case .preset(.recall, let id) = command {
                 recallOrStore(id, save: false, automatic: true)
@@ -358,6 +361,7 @@ final class OperatorConsole {
                 issue(command)
             }
         }
+        if phase == .lockLost || (locked && phase == .fallback) { tracking = false }
     }
 
     func shutdown() async {
@@ -386,7 +390,8 @@ final class OperatorConsole {
         pendingCGI = nil
         savingPreset = false
         editingZone = false
-        controlReady = false
+        control = .connecting
+        info = ""
         lastReplyTime = nil
         probeTime = nil
         neuralEngine = false
@@ -443,22 +448,15 @@ final class OperatorConsole {
 extension OperatorConsole {
     func toggleTracking() {
         if tracking { pause(); return }
-        guard !editingZone else {
-            notify("Finish editing the stage zone first")
-            return
-        }
-        guard canStart, let received = lastFrameTime, now - received <= Self.staleAfter else {
-            showWarning("Tracking needs fresh video and a responding VISCA camera.")
-            return
-        }
-        guard phase != .lockLost else {
-            showWarning("Lock lost. Select the speaker again or release the lock before tracking.")
+        if let startBlocker {
+            notify(startBlocker)
             return
         }
         motionGeneration &+= 1
         endManual()
         savingPreset = false
         warning = nil
+        notice = nil
         tracking = true
     }
 
@@ -483,6 +481,7 @@ extension OperatorConsole {
         }
         tracker.reset()
         target = nil
+        targetAnchor = nil
         locked = false
         phase = .searching
     }
@@ -505,25 +504,33 @@ extension OperatorConsole {
             // unlike a move, never assume that it worked.
             issue(.stop)
             issue(.stopZoom)
-            showWarning("Stop sent without a VISCA reply. Verify motion at the camera.")
+            showWarning("Stop requested without a VISCA reply. Verify motion at the camera.")
         } else {
             showWarning("No control connection. Verify motion at the camera.")
         }
     }
 
     func lock(at point: CGPoint) {
-        guard !editingZone, frame != nil else { return }
+        guard !editingZone, hasFreshFrame else { return }
+        if locked, phase == .fallback {
+            guard people.contains(where: { $0.box.contains(point) }), settings.zone.rect.contains(point) else { return }
+            pause()
+        }
         guard tracker.lock(at: point, people: people, zone: settings.zone) else {
             notify("Choose a detected person inside the zone")
             return
         }
         locked = true
+        target = tracker.observation?.box
+        targetAnchor = tracker.observation?.anchor
         phase = .following
     }
 
     func unlock() {
+        if phase == .holding || phase == .fallback { pause(); return }
         tracker.releaseLock()
         target = nil
+        targetAnchor = nil
         locked = false
         phase = .searching
     }
@@ -595,12 +602,17 @@ extension OperatorConsole {
     }
 
     private func recallOrStore(_ id: Int, save: Bool, automatic: Bool) {
-        if !automatic { pause() }
-        if !save, let reason = VISCA.reservedPreset(id, generation: settings.camera.generation) {
+        // Reject the entire operation before issuing setup packets, writing
+        // via CGI or selecting a slot. Validation at final send is too late.
+        do {
+            _ = try CameraCommand.preset(save ? .set : .recall, id).prepared(for: settings.camera)
+        } catch {
+            savingPreset = false
             selectedPreset = nil
-            showWarning(reason)
+            showWarning(error.localizedDescription)
             return
         }
+        if !automatic { pause() }
         let message = save ? "Save requested for preset \(id)" : "Recall requested for preset \(id)"
         if !simulator && settings.camera.useCGIForPresets {
             sendCGI(save ? .store(id) : .recall(id), message: message)
@@ -610,7 +622,8 @@ extension OperatorConsole {
                 armAutofocus(owner: motionGeneration)
             }
         } else if save {
-            if issue(.preset(.set, id)) { notify(message) }
+            guard issue(.preset(.set, id)) else { return }
+            notify(message)
         } else {
             beginRecall(id, owner: motionGeneration, message: message)
         }
@@ -626,7 +639,7 @@ extension OperatorConsole {
         presetTask?.cancel()
         presetTask = Task { [weak self] in
             for (index, command) in plan.enumerated() {
-                guard let self, self.motionGeneration == owner, !Task.isCancelled else { return }
+                guard let self, self.motionGeneration == owner, self.canControl, !Task.isCancelled else { return }
                 guard self.issue(command) else { return }
                 self.pendingCompletions += 1
                 let isRecall = index == plan.count - 1
@@ -655,7 +668,7 @@ extension OperatorConsole {
     /// Unlock, then autofocus, then one confirming autofocus after the camera
     /// has had time to apply the focus mode stored in the preset.
     private func restoreAutofocus(owner: UInt) {
-        guard recallArmed, motionGeneration == owner, settings.camera.keepAutofocus else { return }
+        guard recallArmed, motionGeneration == owner, canControl, settings.camera.keepAutofocus else { return }
         recallArmed = false
         autofocusTask?.cancel()
         guard issue(.focus(.unlock)) else { return }
@@ -671,12 +684,11 @@ extension OperatorConsole {
 
     /// Menu action for "Use as wide fallback". Assigns the slot only.
     func useAsWideFallback(_ id: Int) {
-        let limit = settings.camera.presetLimit
-        let usable = VISCA.nearestUsablePreset(id, limit: limit, generation: settings.camera.generation,
-                                               towardHigher: false)
-        settings.tracking.useAsWideFallback(usable, limit: limit)
-        if usable != id, let reason = VISCA.reservedPreset(id, generation: settings.camera.generation) {
-            showWarning(reason)
+        do {
+            _ = try CameraCommand.preset(.recall, id).prepared(for: settings.camera)
+            settings.tracking.useAsWideFallback(id, limit: settings.camera.presetLimit)
+        } catch {
+            showWarning(error.localizedDescription)
         }
     }
 
@@ -704,13 +716,13 @@ extension OperatorConsole {
     }
 
     func renamePreset(_ id: Int, name: String) {
-        guard settings.presetLabels.indices.contains(id - 1) else { return }
-        let short = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
-        settings.presetLabels[id - 1] = short.isEmpty ? "Preset \(id)" : short
+        guard id > 0, settings.presetLabels.indices.contains(id - 1) else { return }
+        settings.presetLabels[id - 1] = AppSettings.presetLabel(name, slot: id)
     }
 
     @discardableResult
     private func issue(_ command: CameraCommand) -> Bool {
+        guard command.isInquiry || command == .stop || command == .stopZoom || canControl else { return false }
         do {
             let wire = try command.prepared(for: settings.camera)
             try controller.send(wire)
@@ -728,6 +740,9 @@ extension OperatorConsole {
             tracker.reset()
             locked = false
             target = nil
+            targetAnchor = nil
+            phase = .searching
+            selectedPreset = nil
             showWarning(error.localizedDescription)
             return false
         }
@@ -745,20 +760,29 @@ extension OperatorConsole {
     /// operator has not edited the previous profile's recommendation.
     func selectGeneration(_ generation: CameraGeneration) {
         guard generation != draft.generation else { return }
-        if tracking || locked || manual != nil { pause() }
-        let previous = draft.generation.defaults
         draft.select(generation)
-        let next = generation.defaults
+        // The active VISCA session still speaks the old profile. Never
+        // change its command set or preset limits while editing a draft.
+        guard simulator else { return }
+        pause()
+        var camera = settings.camera
+        camera.generation = draft.generation
+        camera.transport = draft.transport
+        camera.port = draft.port
+        camera.udpHeader = draft.udpHeader
+        camera.rtspPort = draft.rtspPort
+        applyCamera(camera)
+    }
+
+    private func applyCamera(_ camera: CameraConfiguration) {
+        let previous = settings.camera.generation.defaults
+        let next = camera.generation.defaults
         var updated = settings
-        updated.camera.generation = draft.generation
-        updated.camera.transport = draft.transport
-        updated.camera.port = draft.port
-        updated.camera.udpHeader = draft.udpHeader
-        updated.camera.rtspPort = draft.rtspPort
+        updated.camera = camera
         if updated.tracking == previous.recommendedTracking {
             updated.tracking = next.recommendedTracking
-        } else if updated.tracking.fallbackPreset > next.maxPreset {
-            updated.tracking.fallbackPreset = next.maxPreset
+        } else {
+            updated.tracking = updated.tracking.validated(for: camera.generation)
         }
         if updated.zone == previous.recommendedZone {
             updated.zone = next.recommendedZone
@@ -768,69 +792,83 @@ extension OperatorConsole {
 
     func setInvertPanTilt(_ enabled: Bool) {
         draft.invertPanTilt = enabled
-        settings.camera.invertPanTilt = enabled
+        if simulator { settings.camera.invertPanTilt = enabled }
+    }
+
+    private func loseControl(_ state: ControlState) {
+        confirmation?.cancel()
+        // A move can still be queued between G2 setup packets even though
+        // neither tracking nor a jog is active. Never replay it after recovery.
+        if controlReady || tracking || manual != nil || locked || savingPreset { pause() }
+        control = state
+        lastReplyTime = nil
+        probeTime = nil
+        panTiltPosition = ""
+        zoomPosition = ""
+        position = ""
+        selectedPreset = nil
     }
 
     private func controlEvent(_ event: ControlEvent) {
         switch event {
         case .ready:
-            controlStatus = "Waiting for VISCA reply…"
+            control = .checking
             inquirePosition()
             confirmation = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, let self, !self.controlReady else { return }
-                self.controlStatus = Self.viscaTimeoutMessage(for: self.settings.camera)
+                self.control = .unavailable(Self.viscaTimeoutMessage(for: self.settings.camera))
             }
         case .stopUnconfirmed:
             pause()
             showWarning("Stop not confirmed. Verify motion at the camera before continuing.")
         case .reconnecting:
-            confirmation?.cancel()
             let wasReady = controlReady
-            controlReady = false
-            lastReplyTime = nil
-            probeTime = nil
-            controlStatus = "Reconnecting VISCA…"
-            if tracking || manual != nil { pause() }
+            loseControl(.reconnecting)
             if wasReady {
-                showWarning("VISCA dropped. Reconnecting. Verify the camera is stopped.")
+                showWarning("VISCA was interrupted. Check that the camera has stopped.")
             }
         case .failed(let reason):
-            confirmation?.cancel()
-            controlReady = false
-            controlStatus = "Reconnecting VISCA…"
-            if tracking || manual != nil { pause() }
-            showWarning("VISCA is not responding. StageTrack will keep trying. \(reason)")
+            loseControl(.reconnecting)
+            showWarning("VISCA connection failed. \(reason)")
         case .reply(let response):
-            lastReplyTime = now
-            probeTime = nil
-            switch response {
-            case .error(_, let code):
-                // Buffer full and cancelled are normal when a drive update overlaps
-                // on a G2. The camera is alive; do not drop the link or the shot.
-                if controlReady && (code == 0x03 || code == 0x04) { return }
-                if tracking || manual != nil { pause() }
-                showWarning(CameraError.rejected(code).localizedDescription)
-                return
-            case let .panTilt(pan, tilt):
-                panTiltPosition = "P \(pan)  T \(tilt)"
-            case .zoom(let zoom):
-                zoomPosition = "Z \(zoom)"
-            case .acknowledgement:
-                return
-            case .completion:
-                if pendingCompletions > 0 { pendingCompletions -= 1 }
-                if recallArmed, pendingCompletions == 0, let recallSentAt,
-                   now - recallSentAt >= 0.4 {
-                    restoreAutofocus(owner: motionGeneration)
-                }
+            receivedReply(response)
+        }
+    }
+
+    private func receivedReply(_ response: VISCAResponse) {
+        lastReplyTime = now
+        probeTime = nil
+        switch response {
+        case .error(_, let code):
+            guard controlReady else {
+                loseControl(.rejected(code))
                 return
             }
-            confirmation?.cancel()
-            position = [panTiltPosition, zoomPosition].filter { !$0.isEmpty }.joined(separator: "  ")
-            controlReady = true
-            controlStatus = "VISCA responding"
+            // Buffer full and cancelled are normal when a drive update overlaps
+            // on a G2. The camera is alive; do not drop the link or the shot.
+            if selectedPreset == nil && (code == 0x03 || code == 0x04) { return }
+            pause()
+            selectedPreset = nil
+            showWarning(CameraError.rejected(code).localizedDescription)
+            return
+        case let .panTilt(pan, tilt):
+            panTiltPosition = "P \(pan)  T \(tilt)"
+        case .zoom(let zoom):
+            zoomPosition = "Z \(zoom)"
+        case .acknowledgement:
+            return
+        case .completion:
+            if pendingCompletions > 0 { pendingCompletions -= 1 }
+            if recallArmed, pendingCompletions == 0, let recallSentAt,
+               now - recallSentAt >= 0.4 {
+                restoreAutofocus(owner: motionGeneration)
+            }
+            return
         }
+        confirmation?.cancel()
+        position = [panTiltPosition, zoomPosition].filter { !$0.isEmpty }.joined(separator: "  ")
+        control = .ready
     }
 
     /// A UDP socket can stay ready after the camera disappears. The quiet
@@ -840,10 +878,7 @@ extension OperatorConsole {
         guard !simulator, !closed, !switching, controlReady, let lastReplyTime else { return }
         if let probeTime {
             guard time - probeTime >= Self.controlProbeGrace else { return }
-            pause()
-            controlReady = false
-            self.probeTime = nil
-            controlStatus = "VISCA timed out. Read position or reconnect."
+            loseControl(.unavailable("VISCA timed out. Read position or reconnect."))
             showWarning("VISCA stopped responding. Verify motion at the camera.")
         } else if time - lastReplyTime >= Self.controlQuietInterval {
             probeTime = time
@@ -858,25 +893,34 @@ extension OperatorConsole {
     }
 
     func testConnection() async {
-        guard !probing else { return }
+        guard !probing, !closed, !switching else { return }
         probing = true
         info = ""
         defer { probing = false }
         let camera = draft
-        guard CameraConfiguration.validHost(camera.host) else {
-            info = CameraError.invalidAddress.localizedDescription
+        let revision = probeRevision
+        let session = sourceID
+        func stillCurrent() -> Bool {
+            !closed && !Task.isCancelled && sourceID == session && probeRevision == revision
+        }
+        if let problem = camera.controlProblem {
+            info = problem
             return
         }
-        if !simulator && controlReady {
+        if !simulator && camera.host.lowercased() == settings.camera.host.lowercased() {
+            guard camera.matchesControl(settings.camera) else {
+                info = "VISCA settings differ from the live connection. Apply and reconnect to check them."
+                return
+            }
             let http = await httpLine(camera)
-            guard camera == draft else { return }
-            info = "VISCA is already connected. Use Read position to confirm it without opening a second session. \(http)"
+            guard stillCurrent() else { return }
+            info = "Use Read position to check the current VISCA connection. \(http)"
             return
         }
         async let control = CameraProbe.inquire(camera)
         async let http = httpLine(camera)
         let (controlResult, httpResult) = await (control, http)
-        guard camera == draft else { return }
+        guard stillCurrent() else { return }
         info = CameraProbe.describe(controlResult, configuration: camera) + " " + httpResult
     }
 
