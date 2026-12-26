@@ -25,15 +25,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
         presetLabels = ["Wide", "Center", "Left", "Right", "Close", "Left mid", "Right mid", "High", "Low"]
     }
 
+    public static func presetLabel(_ text: String, slot: Int) -> String {
+        // A label is one line, including after a paste or settings import.
+        // Preserve composed characters (including joined emoji).
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = String(trimmed.prefix(24).map { $0.isNewline || $0 == "\t" ? " " : $0 })
+        return name.isEmpty ? "Preset \(slot)" : name
+    }
+
     public var validated: Self {
         var result = self
         result.camera = camera.persistable
-        result.tracking = tracking.clamped(toPreset: result.camera.generation.defaults.maxPreset)
+        result.tracking = tracking.validated(for: result.camera.generation)
         result.zone = zone.sanitized
         result.presetLabels = (0..<9).map { i in
-            let name = presetLabels.indices.contains(i) ?
-                presetLabels[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            return name.isEmpty ? "Preset \(i + 1)" : String(name.prefix(24))
+            Self.presetLabel(presetLabels.indices.contains(i) ? presetLabels[i] : "", slot: i + 1)
         }
         return result
     }

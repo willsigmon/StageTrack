@@ -206,11 +206,30 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         }
     }
 
+    /// Don't turn paste errors like "-80", "12a59" or "567890" into a
+    /// different, valid endpoint. Zero represents an unfinished field.
+    public static func parsePort(_ input: String) -> Int {
+        guard (1...5).contains(input.utf8.count), input.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = Int(input), (1...65535).contains(value) else { return 0 }
+        return value
+    }
+
+    public var controlProblem: String? {
+        guard Self.validHost(host) else { return "Enter a camera IP address or hostname without a port or path." }
+        guard (1...65535).contains(port) else { return "Enter a VISCA port from 1 to 65535." }
+        guard (1...65535).contains(httpPort) else { return "Enter an HTTP port from 1 to 65535." }
+        guard (1...7).contains(viscaAddress) else { return "Choose a VISCA address from 1 to 7." }
+        return nil
+    }
+
     public func validateControl() throws {
-        guard Self.validHost(host), (1...65535).contains(port), (1...65535).contains(httpPort),
-              (1...7).contains(viscaAddress) else {
-            throw CameraError.invalidAddress
-        }
+        guard controlProblem == nil else { throw CameraError.invalidAddress }
+    }
+
+    public func matchesControl(_ other: Self) -> Bool {
+        host.lowercased() == other.host.lowercased() && port == other.port && transport == other.transport &&
+        generation == other.generation && viscaAddress == other.viscaAddress &&
+        (transport != .udp || udpHeader == other.udpHeader)
     }
 
     public var streamHost: String? {

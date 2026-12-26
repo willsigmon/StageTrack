@@ -52,20 +52,7 @@ public enum CameraProbe {
             try configuration.validateControl()
             let client = try VISCAClient(configuration: configuration)
             let sink = ReplySink()
-            client.onEvent = { event in
-                switch event {
-                case .reply(let response):
-                    guard sink.sent, sink.response == nil else { return }
-                    switch response {
-                    case .panTilt, .error: sink.response = response
-                    case .acknowledgement, .completion, .zoom: break
-                    }
-                case .failed(let reason):
-                    sink.failure = reason
-                case .ready, .stopUnconfirmed, .reconnecting:
-                    break
-                }
-            }
+            client.onEvent = { sink.receive($0) }
             client.start()
             let deadline = ContinuousClock.now + timeout
             while !Task.isCancelled && sink.response == nil && sink.failure == nil && ContinuousClock.now < deadline {
@@ -94,6 +81,19 @@ public enum CameraProbe {
         var response: VISCAResponse?
         var failure: String?
         var sent = false
+
+        func receive(_ event: ControlEvent) {
+            switch event {
+            case .reply(let reply):
+                guard sent, response == nil else { return }
+                switch reply {
+                case .panTilt, .error: response = reply
+                case .acknowledgement, .completion, .zoom: break
+                }
+            case .failed(let reason): failure = reason
+            case .ready, .stopUnconfirmed, .reconnecting: break
+            }
+        }
     }
 #endif
 }

@@ -60,7 +60,7 @@ public struct TrackingController {
                                 zone: StageZone, profile: CameraGeneration = .autoGeneric,
                                 driving: Bool = true) -> TrackingOutput {
         let tuning = profile.defaults
-        var s = settings.clamped(toPreset: tuning.maxPreset)
+        var s = settings.validated(for: profile)
         if !driving { s.fallbackEnabled = false }
         let dt = min(0.15, max(1.0 / 240, time - (lastTime ?? time - 1.0 / 30)))
         lastTime = time

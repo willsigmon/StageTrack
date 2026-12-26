@@ -7,7 +7,7 @@ final class VISCATests: XCTestCase {
         func header(_ size: UInt8, type: UInt8 = 17) -> [UInt8] { [1, type, 0, size, 0, 0, 0, 4] }
         let malformed: [[UInt8]] = [
             position, header(3) + position, header(7, type: 16) + position,
-            header(8) + [42] + position, header(8) + position + [0],
+            header(8) + [42] + position, header(8) + position + [0]
         ]
         for packet in malformed {
             XCTAssertTrue(VISCA.responses(in: Data(packet), hasHeader: true).isEmpty, "\(packet)")

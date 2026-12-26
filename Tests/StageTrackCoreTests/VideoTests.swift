@@ -11,7 +11,8 @@ final class VideoTests: XCTestCase {
         let url = try config.streamURL(login: StreamLogin(username: "a@b", password: "p:x@/% ' #"))
         XCTAssertFalse(FFmpeg.arguments.joined().contains("camera.local"))
         XCTAssertFalse(FFmpeg.arguments.joined().contains("a%40b"))
-        XCTAssertTrue(String(decoding: try FFmpeg.input(url), as: UTF8.self).contains(url.absoluteString))
+        let input = try XCTUnwrap(String(data: FFmpeg.input(url), encoding: .utf8))
+        XCTAssertTrue(input.contains(url.absoluteString))
         XCTAssertThrowsError(try FFmpeg.input(URL(fileURLWithPath: "/")))
     }
 

@@ -165,6 +165,19 @@ public struct TrackingSettings: Codable, Equatable, Sendable {
     /// Clamp to the VISCA byte range. Profile-specific caps use `maxPreset`.
     public var validated: Self { clamped(toPreset: 254) }
 
+    /// A repaired display value is not authorization to recall that slot.
+    public func validated(for generation: CameraGeneration) -> Self {
+        let limit = generation.defaults.maxPreset
+        var checked = clamped(toPreset: limit)
+        if checked.fallbackPreset != fallbackPreset ||
+            VISCA.reservedPreset(fallbackPreset, generation: generation) != nil {
+            checked.fallbackPreset = VISCA.nearestUsablePreset(fallbackPreset, limit: limit,
+                                                               generation: generation, towardHigher: false)
+            checked.fallbackEnabled = false
+        }
+        return checked
+    }
+
     public func clamped(toPreset maxPreset: Int) -> Self {
         var s = self
         s.deadzoneX = min(0.6, max(0.01, deadzoneX))

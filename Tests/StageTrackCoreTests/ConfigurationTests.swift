@@ -6,6 +6,57 @@ import XCTest
 @testable import StageTrackCore
 
 final class ConfigurationTests: XCTestCase {
+    func testImportedInvalidFallbackCannotTurnIntoAPermissionForAnotherShot() {
+        for slot in [Int.min, -1, 90, 95, 99, 255, .max] {
+            var imported = AppSettings()
+            imported.tracking.fallbackEnabled = true
+            imported.tracking.fallbackPreset = slot
+            let checked = imported.validated
+            XCTAssertFalse(checked.tracking.fallbackEnabled, "Unsafe slot \(slot)")
+            XCTAssertNoThrow(try CameraCommand.preset(.recall, checked.tracking.fallbackPreset)
+                .prepared(for: checked.camera))
+        }
+        var verified = AppSettings()
+        verified.tracking.fallbackEnabled = true
+        verified.tracking.fallbackPreset = 254
+        XCTAssertTrue(verified.validated.tracking.fallbackEnabled)
+    }
+
+    func testPastedPortCannotSilentlySelectADifferentEndpoint() {
+        for text in ["", "0", "-80", " 80", "5a678", "１２", "📹1", "12\n59", "65536", "123456",
+                     String(repeating: "8", count: 100_000)] {
+            XCTAssertEqual(CameraConfiguration.parsePort(text), 0)
+        }
+        for port in [1, 80, 554, 1259, 5678, 65535] {
+            XCTAssertEqual(CameraConfiguration.parsePort(String(port)), port)
+        }
+        var camera = CameraConfiguration()
+        XCTAssertNotNil(camera.controlProblem)
+        camera.host = "127.0.0.1"
+        XCTAssertNil(camera.controlProblem)
+        var other = camera
+        other.viscaAddress = 2
+        XCTAssertFalse(camera.matchesControl(other))
+        other = camera
+        other.port = 0
+        XCTAssertTrue(other.controlProblem?.contains("VISCA port") == true)
+        XCTAssertFalse(camera.matchesControl(other))
+        camera.httpPort = .max
+        XCTAssertTrue(camera.controlProblem?.contains("HTTP port") == true)
+    }
+
+    func testImportedPresetNamesAreSingleLineGraphemeBoundedAndNeverBlank() {
+        var input = AppSettings()
+        let emoji = "👩🏽‍🎤"
+        input.presetLabels = [" \t\n ", " Left\nmid\t#1 ", String(repeating: emoji, count: 50_000)]
+        let labels = input.validated.presetLabels
+        XCTAssertEqual(labels.count, 9)
+        XCTAssertEqual(labels[0], "Preset 1")
+        XCTAssertEqual(labels[1], "Left mid #1")
+        XCTAssertEqual(labels[2], String(repeating: emoji, count: 24))
+        XCTAssertEqual(labels[8], "Preset 9")
+    }
+
     func testProbeDoesNotDescribeAnAckOrRejectionAsAPosition() {
         let camera = CameraConfiguration()
         let ack = CameraProbe.describe(.reply(.acknowledgement(socket: 1)), configuration: camera)

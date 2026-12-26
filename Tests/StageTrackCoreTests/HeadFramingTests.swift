@@ -11,7 +11,7 @@ final class HeadFramingTests: XCTestCase {
             Person(box: face, confidence: .infinity, anchor: .face),
             Person(box: CGRect(x: 0.45, y: 0.2, width: 0, height: 0), anchor: .face),
             Person(box: CGRect(x: 0.5, y: 0.2, width: -0.1, height: 0.1), anchor: .face),
-            Person(box: CGRect(x: CGFloat.nan, y: 0.2, width: 0.1, height: 0.1), anchor: .face),
+            Person(box: CGRect(x: CGFloat.nan, y: 0.2, width: 0.1, height: 0.1), anchor: .face)
         ]
         for candidate in bad {
             let heads = HeadFraming.assemble(faces: [candidate], bodies: [body], upperBody: true)
