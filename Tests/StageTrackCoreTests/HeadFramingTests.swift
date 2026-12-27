@@ -1,8 +1,28 @@
-import CoreGraphics
+import Foundation
 import XCTest
 @testable import StageTrackCore
 
 final class HeadFramingTests: XCTestCase {
+    func testWeakOrMalformedFaceCannotEraseAUsableHeadEstimate() throws {
+        let body = Person(box: CGRect(x: 0.3, y: 0.1, width: 0.3, height: 0.5))
+        let face = CGRect(x: 0.4, y: 0.12, width: 0.1, height: 0.1)
+        let bad: [Person] = [
+            Person(box: face, confidence: 0.1, anchor: .face),
+            Person(box: face, confidence: .infinity, anchor: .face),
+            Person(box: CGRect(x: 0.45, y: 0.2, width: 0, height: 0), anchor: .face),
+            Person(box: CGRect(x: 0.5, y: 0.2, width: -0.1, height: 0.1), anchor: .face),
+            Person(box: CGRect(x: CGFloat.nan, y: 0.2, width: 0.1, height: 0.1), anchor: .face)
+        ]
+        for candidate in bad {
+            let heads = HeadFraming.assemble(faces: [candidate], bodies: [body], upperBody: true)
+            XCTAssertEqual(heads.count, 1)
+            let head = try XCTUnwrap(heads.first)
+            XCTAssertEqual(head.anchor, .body)
+            XCTAssertTrue(StageZone.pt12xStage.includes(head))
+            XCTAssertTrue(HeadFraming.assemble(faces: [candidate], bodies: [], upperBody: true).isEmpty)
+        }
+    }
+
     func testFaceIsPreferredAndBodyFallbackIsTheHeadNotTheChest() {
         let body = Person(box: CGRect(x: 0.30, y: 0.16, width: 0.24, height: 0.50), confidence: 0.9)
         let face = Person(box: CGRect(x: 0.36, y: 0.18, width: 0.10, height: 0.12), confidence: 0.8, anchor: .face)

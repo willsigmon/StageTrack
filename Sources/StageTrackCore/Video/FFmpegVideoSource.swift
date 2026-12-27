@@ -123,7 +123,8 @@ public enum FFmpeg {
     static func input(_ url: URL) throws -> Data {
         let address = url.absoluteString.replacingOccurrences(of: "'", with: "%27")
         guard url.scheme?.lowercased() == "rtsp", let host = url.host, !host.isEmpty,
-              address.rangeOfCharacter(from: .newlines) == nil, address.utf8.count <= 3072 else {
+              address.rangeOfCharacter(from: .newlines) == nil,
+              address.utf8.count <= CameraConfiguration.streamByteLimit else {
             throw CameraError.invalidStream
         }
         let input = """

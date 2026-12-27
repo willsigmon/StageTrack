@@ -25,12 +25,18 @@ final class Keyboard {
                 }
                 let window = NSApp.keyWindow
                 let protected = window == nil || window?.sheetParent != nil || window?.attachedSheet != nil ||
-                    window?.firstResponder is NSText || window?.firstResponder is NSTextField ||
-                    (window?.firstResponder is NSSlider && (123...126).contains(event.keyCode))
+                    Self.controlOwnsKey(event.keyCode, responder: window?.firstResponder)
                 return self.handle(event, protected: protected)
             }
             return handled ? nil : event
         }
+    }
+
+    /// Full Keyboard Access uses Space to press the focused control and the
+    /// arrows to navigate it. Those keystrokes must not start a camera move.
+    static func controlOwnsKey(_ code: UInt16, responder: NSResponder?) -> Bool {
+        if responder is NSText || responder is NSTextField { return true }
+        return responder is NSControl && (code == 49 || (123...126).contains(code))
     }
 
     func remove() {

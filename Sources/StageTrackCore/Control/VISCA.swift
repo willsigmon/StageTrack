@@ -1,5 +1,11 @@
 import Foundation
 
+@MainActor
+public protocol CameraController: AnyObject {
+    func send(_ command: CameraCommand) throws
+    func shutdown() async
+}
+
 public enum VISCATransport: String, CaseIterable, Codable, Sendable {
     case udp, tcp
 }
@@ -66,7 +72,8 @@ public enum CameraError: Error, LocalizedError, Equatable, Sendable {
         case .invalidAddress: return "Check the camera host, VISCA address (1–7) and port (1–65535)."
         case .malformedResponse: return "Unexpected camera reply. Check the model and protocol."
         case .notReady: return "Camera control is not connected. Check the port and reconnect."
-        case .rejected(let code): return String(format: "Camera rejected a command (VISCA %02X).", code)
+        case .rejected(let code):
+            return String(format: "Camera rejected a command (VISCA %02X). Check the model and VISCA address.", code)
         case .http(let code): return "Camera HTTP request failed (\(code)). Check CGI support and access."
         case .invalidStream: return "Enter an rtsp:// URL without credentials. Use the login fields for authentication."
         case .invalidCredentials: return "Enter the RTSP username for this password."
@@ -186,24 +193,30 @@ public enum VISCA {
 
     public static func decode(_ packet: Data, hasHeader: Bool = false) throws
         -> (sequence: UInt32?, response: VISCAResponse) {
-        var bytes = Array(packet)
-        var sequence: UInt32?
-        if hasHeader {
-            guard bytes.count >= 11, bytes[0] == 1, bytes[1] == 0x11,
-                  Int(bytes[2]) * 256 + Int(bytes[3]) == bytes.count - 8 else {
-                throw CameraError.malformedResponse
-            }
-            sequence = bytes[4..<8].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-            bytes.removeFirst(8)
+        let (sequence, bytes) = try envelope(packet, hasHeader: hasHeader)
+        return (sequence, try reply(bytes))
+    }
+
+    private static func envelope(_ packet: Data, hasHeader: Bool) throws -> (UInt32?, [UInt8]) {
+        let bytes = Array(packet)
+        guard hasHeader else { return (nil, bytes) }
+        guard bytes.count >= 11, bytes[0] == 1, bytes[1] == 0x11,
+              Int(bytes[2]) * 256 + Int(bytes[3]) == bytes.count - 8 else {
+            throw CameraError.malformedResponse
         }
+        let sequence = bytes[4..<8].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        return (sequence, Array(bytes.dropFirst(8)))
+    }
+
+    private static func reply(_ bytes: [UInt8]) throws -> VISCAResponse {
         guard bytes.count >= 3, bytes[0] == 0x90, bytes.last == 0xFF else {
             throw CameraError.malformedResponse
         }
         let socket = bytes[1] & 0x0F
         switch (bytes[1] & 0xF0, bytes.count) {
-        case (0x40, 3): return (sequence, .acknowledgement(socket: socket))
-        case (0x50, 3): return (sequence, .completion(socket: socket))
-        case (0x60, 4): return (sequence, .error(socket: socket, code: bytes[2]))
+        case (0x40, 3): return .acknowledgement(socket: socket)
+        case (0x50, 3): return .completion(socket: socket)
+        case (0x60, 4): return .error(socket: socket, code: bytes[2])
         case (0x50, 7), (0x50, 11):
             guard socket == 0, bytes[2..<(bytes.count - 1)].allSatisfy({ $0 < 16 }) else {
                 throw CameraError.malformedResponse
@@ -211,32 +224,26 @@ public enum VISCA {
             func value(at offset: Int) -> UInt16 {
                 bytes[offset..<(offset + 4)].reduce(UInt16(0)) { ($0 << 4) | UInt16($1) }
             }
-            if bytes.count == 7 { return (sequence, .zoom(value(at: 2))) }
-            return (sequence, .panTilt(pan: Int16(bitPattern: value(at: 2)),
-                                      tilt: Int16(bitPattern: value(at: 6))))
+            if bytes.count == 7 { return .zoom(value(at: 2)) }
+            return .panTilt(pan: Int16(bitPattern: value(at: 2)), tilt: Int16(bitPattern: value(at: 6)))
         default: throw CameraError.malformedResponse
         }
     }
 
-    /// One datagram may carry an ACK and a completion back to back. A framed
-    /// packet still keeps its sequence. Raw packets, including UDP 1259, are
-    /// split on `0xFF` so a combined reply is not thrown away as malformed.
+    /// Accept combined replies only if the entire datagram is valid. Never
+    /// scan past a bad UDP header to find a spurious position or stop reply.
+    /// TCP fragmentation is handled upstream by VISCAStreamDecoder.
     public static func responses(in packet: Data, hasHeader: Bool) -> [(sequence: UInt32?, response: VISCAResponse)] {
-        if hasHeader, let one = try? decode(packet, hasHeader: true) {
-            return [one]
+        guard let (sequence, bytes) = try? envelope(packet, hasHeader: hasHeader),
+              bytes.last == 0xFF else { return [] }
+        var result: [(UInt32?, VISCAResponse)] = []
+        var start = 0
+        for end in bytes.indices where bytes[end] == 0xFF {
+            guard let response = try? reply(Array(bytes[start...end])) else { return [] }
+            result.append((sequence, response))
+            start = end + 1
         }
-        var payload = packet
-        var sequence: UInt32?
-        if hasHeader, packet.count >= 8, packet.first == 1 {
-            let bytes = Array(packet)
-            sequence = bytes[4..<8].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-            payload = packet.dropFirst(8)
-        }
-        var parser = VISCAStreamDecoder()
-        return parser.append(payload).compactMap { message in
-            guard let decoded = try? decode(message, hasHeader: false) else { return nil }
-            return (sequence, decoded.response)
-        }
+        return result
     }
 }
 

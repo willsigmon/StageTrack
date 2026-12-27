@@ -5,6 +5,17 @@ import XCTest
 @testable import StageTrackCore
 
 final class VideoTests: XCTestCase {
+    func testFFmpegCredentialsAreOnlyPassedOnStandardInput() throws {
+        var config = CameraConfiguration()
+        config.host = "camera.local"
+        let url = try config.streamURL(login: StreamLogin(username: "a@b", password: "p:x@/% ' #"))
+        XCTAssertFalse(FFmpeg.arguments.joined().contains("camera.local"))
+        XCTAssertFalse(FFmpeg.arguments.joined().contains("a%40b"))
+        let input = try XCTUnwrap(String(data: FFmpeg.input(url), encoding: .utf8))
+        XCTAssertTrue(input.contains(url.absoluteString))
+        XCTAssertThrowsError(try FFmpeg.input(URL(fileURLWithPath: "/")))
+    }
+
     func testPipeStrideTruncatedTailAndImageConversion() throws {
         let pipe = Pipe()
         let pixels = Data([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255])

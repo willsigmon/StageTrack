@@ -107,7 +107,10 @@ final class NetworkTests: XCTestCase {
         }
         try await server.wait { server.packets.joined().count >= 5 }
         XCTAssertEqual(Array(server.packets.joined()), [0x81, 0x09, 0x06, 0x12, 0xFF])
-        server.reply([0x90, 0x50, 0, 0, 0, 1, 0, 0, 0, 2, 0xFF])
+        // Ignore unrelated replies sharing the same TCP read as the result.
+        server.reply([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF,
+                      0x90, 0x50, 0, 0, 0, 3, 0xFF,
+                      0x90, 0x50, 0, 0, 0, 1, 0, 0, 0, 2, 0xFF])
         let result = await task.value
         XCTAssertEqual(result, .reply(.panTilt(pan: 1, tilt: 2)))
         let text = CameraProbe.describe(result, configuration: config)

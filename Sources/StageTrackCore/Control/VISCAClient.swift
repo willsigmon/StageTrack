@@ -1,12 +1,6 @@
 import Foundation
 import Network
 
-@MainActor
-public protocol CameraController: AnyObject {
-    func send(_ command: CameraCommand) throws
-    func shutdown() async
-}
-
 public enum ControlEvent: Equatable, Sendable {
     case ready
     /// The socket dropped or the peer closed it. A new connection is already scheduled.

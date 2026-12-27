@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Network)
 import Network
+#else
+import Glibc
+#endif
 
 public enum CameraGeneration: String, CaseIterable, Codable, Sendable {
     /// PTZOptics 12X-SDI Gen 2, white. Ron Ray Taylor's confirmed camera.
@@ -187,37 +191,81 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
     }
 
     public static func validHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253, !host.utf8.contains(0) else { return false }
+#if canImport(Network)
         if IPv4Address(host) != nil || IPv6Address(host) != nil { return true }
-        guard !host.isEmpty, host.utf8.count <= 253, host.contains(where: { $0.isLetter }) else {
-            return false
-        }
+#else
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 || inet_pton(AF_INET6, host, &ipv6) == 1 { return true }
+#endif
+        guard host.contains(where: { $0.isLetter }) else { return false }
         return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
             (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
             label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
         }
     }
 
+    /// Don't turn paste errors like "-80", "12a59" or "567890" into a
+    /// different, valid endpoint. Zero represents an unfinished field.
+    public static func parsePort(_ input: String) -> Int {
+        guard (1...5).contains(input.utf8.count), input.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = Int(input), (1...65535).contains(value) else { return 0 }
+        return value
+    }
+
+    public var controlProblem: String? {
+        guard Self.validHost(host) else { return "Enter a camera IP address or hostname without a port or path." }
+        guard (1...65535).contains(port) else { return "Enter a VISCA port from 1 to 65535." }
+        guard (1...65535).contains(httpPort) else { return "Enter an HTTP port from 1 to 65535." }
+        guard (1...7).contains(viscaAddress) else { return "Choose a VISCA address from 1 to 7." }
+        return nil
+    }
+
     public func validateControl() throws {
-        guard Self.validHost(host), (1...65535).contains(port), (1...65535).contains(httpPort),
-              (1...7).contains(viscaAddress) else {
-            throw CameraError.invalidAddress
-        }
+        guard controlProblem == nil else { throw CameraError.invalidAddress }
+    }
+
+    public func matchesControl(_ other: Self) -> Bool {
+        host.lowercased() == other.host.lowercased() && port == other.port && transport == other.transport &&
+        generation == other.generation && viscaAddress == other.viscaAddress &&
+        (transport != .udp || udpHeader == other.udpHeader)
     }
 
     public var streamHost: String? {
         stream == .custom ? URLComponents(string: customURL)?.host : host
     }
 
+    /// Match the decoder's limit before replacing a working session, including
+    /// any percent-encoded login. Use the same checks for a pasted URL on disk.
+    static let streamByteLimit = 3072
+
+    private var customStream: URLComponents? {
+        let prefix = "rtsp://"
+        guard customURL.utf8.count <= Self.streamByteLimit,
+              customURL.prefix(prefix.count).lowercased() == prefix,
+              customURL.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !customURL.utf8.contains(where: { $0 < 32 || $0 == 127 }),
+              let parts = URLComponents(string: customURL), let host = parts.host,
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              let url = parts.url, url.absoluteString.utf8.count <= Self.streamByteLimit else { return nil }
+        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        guard Self.validHost(bare) else { return nil }
+        // Foundation can report nil for both an absent port and an overflowing
+        // one. Only an actually absent port may use RTSP's default.
+        let authority = customURL.dropFirst(prefix.count).prefix { $0 != "/" && $0 != "?" }.lowercased()
+        let endpoint = bare.contains(":") ? "[\(bare.lowercased())]" : bare.lowercased()
+        if authority != endpoint {
+            guard authority.hasPrefix(endpoint + ":"), let port = parts.port, port > 0,
+                  Self.parsePort(String(authority.dropFirst(endpoint.count + 1))) == port else { return nil }
+        }
+        return parts
+    }
+
     public func streamURL(login: StreamLogin = StreamLogin()) throws -> URL {
         var parts = URLComponents()
         if stream == .custom {
-            guard let custom = URLComponents(string: customURL),
-                  custom.scheme?.lowercased() == "rtsp", let host = custom.host, !host.isEmpty,
-                  custom.user == nil, custom.password == nil, custom.fragment == nil,
-                  (1...65535).contains(custom.port ?? 554),
-                  customURL.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
-                throw CameraError.invalidStream
-            }
+            guard let custom = customStream else { throw CameraError.invalidStream }
             parts = custom
         } else {
             guard Self.validHost(host), (1...65535).contains(rtspPort) else {
@@ -235,7 +283,9 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         } else if !login.password.isEmpty {
             throw CameraError.invalidCredentials
         }
-        guard let url = parts.url else { throw CameraError.invalidStream }
+        guard let url = parts.url, url.absoluteString.utf8.count <= Self.streamByteLimit else {
+            throw CameraError.invalidStream
+        }
         return url
     }
 
@@ -245,10 +295,7 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
         if !Self.validHost(host) { safe.host = "" }
         safe.viscaAddress = min(7, max(1, viscaAddress))
         safe.presetSpeed = min(24, max(1, presetSpeed))
-        if let url = URLComponents(string: customURL), url.scheme?.lowercased() == "rtsp",
-           url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil {
-            return safe
-        }
+        if let url = customStream, url.query == nil { return safe }
         safe.customURL = ""
         return safe
     }

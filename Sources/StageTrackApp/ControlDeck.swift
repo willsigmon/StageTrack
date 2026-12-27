@@ -5,14 +5,15 @@ import SwiftUI
 struct ControlDeck: View {
     let console: OperatorConsole
     var stacked = false
+    private var keyHeight: CGFloat { stacked ? 44 : 38 }
 
     var body: some View {
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 20)) :
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 12)) :
             AnyLayout(HStackLayout(alignment: .top, spacing: 20))
         layout {
             manualControls
             if stacked { SectionLine() } else { Divider() }
-            PresetBank(console: console)
+            PresetBank(console: console, keyHeight: keyHeight)
         }
         .frame(maxWidth: stacked ? 490 : .infinity)
         .padding(.horizontal, stacked ? 16 : 20)
@@ -23,7 +24,7 @@ struct ControlDeck: View {
 
     private var manualControls: some View {
         HStack(alignment: .top, spacing: stacked ? 32 : 20) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Pan & tilt").font(Desk.heading)
                     Spacer()
@@ -31,6 +32,7 @@ struct ControlDeck: View {
                         .help("Hold W A S D or the arrow keys to move. Release to stop.")
                         .accessibilityLabel("Use W A S D or the arrow keys to move")
                 }
+                .frame(height: 28)
                 Grid(horizontalSpacing: 4, verticalSpacing: 4) {
                     ForEach([1, 0, -1], id: \.self) { y in
                         GridRow {
@@ -38,7 +40,7 @@ struct ControlDeck: View {
                                 if x == 0 && y == 0 {
                                     Button { console.home() } label: {
                                         Image(systemName: "house").font(Desk.icon)
-                                            .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
+                                            .frame(maxWidth: .infinity).frame(height: keyHeight)
                                     }
                                     .buttonStyle(KeyStyle())
                                     .accessibilityLabel("Home position")
@@ -48,7 +50,7 @@ struct ControlDeck: View {
                                     let direction = directionName(x: x, y: y)
                                     JogKey(console: console, jog: .move(x: x, y: y),
                                            symbol: "arrow.\(direction)", name: "Move \(direction.replacingOccurrences(of: ".", with: " "))")
-                                        .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
+                                        .frame(maxWidth: .infinity).frame(height: keyHeight)
                                 }
                             }
                         }
@@ -56,18 +58,19 @@ struct ControlDeck: View {
                 }
             }
             .frame(width: stacked ? nil : 146)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Zoom").font(Desk.heading)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Zoom").font(Desk.heading).frame(height: 28)
                 VStack(spacing: 4) {
                     JogKey(console: console, jog: .zoom(.tele), symbol: "plus", name: "Zoom in")
                     JogKey(console: console, jog: .zoom(.wide), symbol: "minus", name: "Zoom out")
                     HStack(spacing: 4) {
-                        Button("AF") { console.focus(.automatic) }
-                            .buttonStyle(KeyStyle())
-                            .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
-                            .disabled(!console.canControl)
-                            .accessibilityLabel("Autofocus")
-                            .help("Turn autofocus on. Tracking pauses.")
+                        Button { console.focus(.automatic) } label: {
+                            Text("AF").frame(maxWidth: .infinity).frame(height: keyHeight)
+                        }
+                        .buttonStyle(KeyStyle())
+                        .disabled(!console.canControl)
+                        .accessibilityLabel("Autofocus")
+                        .help("Turn autofocus on. Tracking pauses.")
                         Menu {
                             Button("Auto focus") { console.focus(.automatic) }
                             Button("Manual focus") { console.focus(.manual) }
@@ -77,17 +80,18 @@ struct ControlDeck: View {
                             Button("Unlock focus") { console.focus(.unlock) }
                         } label: {
                             Image(systemName: "ellipsis").font(Desk.icon)
-                                .frame(width: 28, height: 38)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .menuStyle(.borderlessButton)
-                        .frame(width: 28, height: 38)
+                        .menuIndicator(.hidden)
+                        .frame(width: keyHeight, height: keyHeight)
                         .background(Desk.key, in: RoundedRectangle(cornerRadius: Desk.radius))
                         .disabled(!console.canControl)
                         .accessibilityLabel("More focus commands")
                         .help("Manual focus, one-push, lock and unlock. These pause tracking.")
                     }
                 }
-                .frame(width: stacked ? 108 : 82, height: 122)
+                .frame(width: stacked ? 108 : 82, height: keyHeight * 3 + 8)
             }
         }
         .frame(maxWidth: stacked ? .infinity : nil)
@@ -174,12 +178,13 @@ private struct JogPressArea: NSViewRepresentable {
 
 private struct PresetBank: View {
     @Bindable var console: OperatorConsole
+    let keyHeight: CGFloat
     @State private var renaming: Int?
     @State private var name = ""
     @State private var clearing: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(console.savingPreset ? "Choose a slot" : "Presets").font(Desk.heading)
                 Spacer()
@@ -196,7 +201,6 @@ private struct PresetBank: View {
                 .help("Save the current camera position to the next preset you click")
                 .disabled(!console.canRecall)
             }
-            .frame(height: 16)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: 3), spacing: 4) {
                 ForEach(1...9, id: \.self) { preset($0) }
             }
@@ -239,7 +243,7 @@ private struct PresetBank: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, minHeight: 38)
+            .frame(maxWidth: .infinity, minHeight: keyHeight)
         }
         .buttonStyle(KeyStyle(selected: console.savingPreset || console.selectedPreset == id))
         .disabled(!console.canRecall)

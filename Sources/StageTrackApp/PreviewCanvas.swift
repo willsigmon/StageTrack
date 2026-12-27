@@ -57,9 +57,6 @@ struct PreviewCanvas: View {
                         .interpolation(.high)
                         .accessibilityHidden(true)
                     guides(geometry)
-                    if console.settings.overlays.telemetry && !console.editingZone {
-                        Telemetry(console: console, compact: compact)
-                    }
                 } else {
                     offline
                 }
@@ -68,29 +65,33 @@ struct PreviewCanvas: View {
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: Desk.radius))
             .contentShape(Rectangle())
-            .gesture(gesture(geometry))
+            .gesture(gesture(geometry), including: console.frame == nil ? .subviews : .all)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Preview: \(console.source.label), \(console.trackingStatus)")
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .overlay(alignment: .bottom) {
-            if let message = console.warning {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Desk.warning)
-                    Text(message).fixedSize(horizontal: false, vertical: true)
-                    Button { console.showWarning(nil) } label: {
-                        Image(systemName: "xmark").frame(width: 28, height: 28)
-                    }
-                    .accessibilityLabel("Dismiss warning")
-                    .buttonStyle(KeyStyle(quiet: true))
+            if console.frame != nil { feedback.padding(12) }
+        }
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if let message = console.warning {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Desk.warning)
+                    .accessibilityHidden(true)
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Button { console.showWarning(nil) } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
                 }
-                .padding(.leading, 12)
-                .padding(8)
-                .background(Desk.surface, in: RoundedRectangle(cornerRadius: Desk.radius))
-                .padding(12)
-            } else if let notice = console.notice {
-                Text(notice).hudBacking().padding(.bottom, 16)
+                .accessibilityLabel("Dismiss warning")
+                .buttonStyle(KeyStyle(quiet: true))
             }
+            .padding(.leading, 8)
+            .padding(4)
+            .background(Desk.surface, in: RoundedRectangle(cornerRadius: Desk.radius))
+        } else if let notice = console.notice {
+            Text(notice).hudBacking()
         }
     }
 
@@ -206,13 +207,25 @@ struct PreviewCanvas: View {
     }
 
     private var offline: some View {
-        VStack(spacing: 12) {
+        // In a short window the stop warning and recovery action must not
+        // cover each other. Only scroll when the full message won't fit.
+        ViewThatFits(in: .vertical) {
+            offlineDetails.fixedSize(horizontal: false, vertical: true)
+            ScrollView { offlineDetails.frame(maxWidth: .infinity) }
+        }
+    }
+
+    private var offlineDetails: some View {
+        VStack(spacing: compact ? 8 : 12) {
+            feedback
             switch console.source {
             case .interrupted(let message), .failed(let message):
-                Image(systemName: "video.slash").font(.largeTitle).foregroundStyle(Desk.warning)
-                Text(console.source.label).font(.title3.weight(.semibold))
+                Label(console.source.label, systemImage: "video.slash")
+                    .font(.headline).foregroundStyle(Desk.warning)
                 Text(message).foregroundStyle(Desk.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button("Camera settings") { console.showPage(.camera) }
+                    .controlSize(.large)
             default:
                 ProgressView().controlSize(.small)
                 Text(console.simulator ? "Preparing stage…" : "Connecting to RTSP…")
@@ -220,61 +233,31 @@ struct PreviewCanvas: View {
             }
         }
         .frame(maxWidth: 380)
-        .padding()
+        .padding(compact ? 8 : 16)
     }
 }
 
-private struct Telemetry: View {
-    let console: OperatorConsole
-    let compact: Bool
-
-    var body: some View {
-        VStack {
-            HStack(alignment: .top) {
-                HStack(spacing: 8) {
-                    Image(systemName: console.simulator ? "play.rectangle" : "dot.radiowaves.left.and.right")
-                        .foregroundStyle(console.simulator ? Desk.action : Desk.lock)
-                    Text(console.source.label).fontWeight(.medium)
-                }
-                .hudBacking(compact: compact)
-                Spacer()
-                if !compact {
-                    FrameMeter(console: console).hudBacking()
-                }
-            }
-            Spacer()
-            if !compact {
-                HStack {
-                    MotionMeter(velocity: console.velocity).hudBacking()
-                    Spacer()
-                    if !console.simulator {
-                        Text(console.controlStatus)
-                            .foregroundStyle(console.controlReady ? Desk.lock : Desk.warning)
-                            .hudBacking()
-                    }
-                }
-            }
-        }
-        .padding(compact ? 8 : 12)
-    }
-}
-
-struct CompactTelemetry: View {
+/// Keep numbers off the image and the zone boundary. Reserve this row in
+/// the narrow layout even when telemetry is disabled or the video is down.
+struct PreviewReadout: View {
     let console: OperatorConsole
 
     var body: some View {
-        HStack(spacing: 8) {
-            FrameMeter(console: console)
-            Spacer(minLength: 0)
-            if !console.simulator {
-                Text(console.controlReady ? "VISCA" : "No VISCA")
-                    .font(Desk.detail)
-                    .foregroundStyle(console.controlReady ? Desk.lock : Desk.warning)
-                    .help(console.controlStatus)
-                    .accessibilityLabel(console.controlStatus)
+        HStack(spacing: 4) {
+            if console.editingZone {
+                Text("Drag the zone or a corner to adjust it.").font(Desk.detail)
+            } else if console.settings.overlays.telemetry && console.frame != nil {
+                FrameMeter(console: console)
                 Spacer(minLength: 0)
+                if console.controlReady {
+                    Text("VISCA")
+                        .font(Desk.detail).foregroundStyle(Desk.lock)
+                        .help(console.controlStatus)
+                        .accessibilityLabel(console.controlStatus)
+                    Spacer(minLength: 0)
+                }
+                MotionMeter(velocity: console.velocity)
             }
-            MotionMeter(velocity: console.velocity)
         }
         .foregroundStyle(Desk.secondary)
         .lineLimit(1)
@@ -283,14 +266,37 @@ struct CompactTelemetry: View {
 
 private struct FrameMeter: View {
     let console: OperatorConsole
+    private let help = "Analyzed frames per second and local processing time. Excludes camera and network latency."
+
+    private var localTime: String {
+        guard let timing = console.timing else { return "—" }
+        return timing.milliseconds == 0 ? "<1 ms" : "\(timing.milliseconds) ms"
+    }
+
+    private var spokenTiming: String {
+        guard let timing = console.timing else { return "Measuring local processing time" }
+        let frames = console.fps == 0 ? "Measuring frame rate" : "\(console.fps) frames per second"
+        let value = timing.milliseconds == 0 ? "less than one millisecond" : "\(timing.milliseconds) milliseconds"
+        return "\(frames). \(timing.delayed ? "Slow local processing" : "Local processing"): \(value)."
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Text(console.fps == 0 ? "— fps" : "\(console.fps) fps")
-            Text(console.latency < 1 ? "<1 ms" : "\(console.latency) ms")
+            if console.timing?.delayed == true {
+                Text("Slow local \(localTime)")
+                    .foregroundStyle(Desk.action)
+            } else {
+                Text("Local \(localTime)")
+            }
         }
         .font(Desk.meter)
-        .help("Analyzed frames per second and local processing time. Excludes camera and network latency.")
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Preview analysis")
+        .accessibilityValue(spokenTiming)
+        .accessibilityHint("Excludes camera and network latency.")
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -304,14 +310,18 @@ private struct MotionMeter: View {
         }
         .font(Desk.meter)
         .help("Commanded VISCA speed. Positive means right or up.")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Commanded speed")
+        .accessibilityValue("Pan \(velocity.pan), tilt \(velocity.tilt)")
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
 private extension View {
-    func hudBacking(compact: Bool = false) -> some View {
+    func hudBacking() -> some View {
         self.font(Desk.detail)
-            .padding(.horizontal, compact ? 8 : 12)
-            .padding(.vertical, compact ? 4 : 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .background(Desk.hud, in: RoundedRectangle(cornerRadius: Desk.radius))
     }
 }

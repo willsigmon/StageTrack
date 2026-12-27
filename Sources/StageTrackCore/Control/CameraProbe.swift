@@ -15,8 +15,10 @@ public enum CameraProbe {
         switch result {
         case .reply(.panTilt(let pan, let tilt)):
             return "\(title) answered on \(transport) port \(configuration.port). Pan \(pan), tilt \(tilt). The test did not move the camera."
+        case .reply(.error(_, let code)):
+            return CameraError.rejected(code).localizedDescription
         case .reply:
-            return "\(title) answered on \(transport) port \(configuration.port). The test did not move the camera."
+            return "No position in the VISCA reply. Check the camera address and protocol."
         case .timedOut:
             return timeoutMessage(configuration)
         case .failed(let reason):
@@ -43,25 +45,17 @@ public enum CameraProbe {
         }
     }
 
+#if canImport(Network)
     @MainActor
     public static func inquire(_ configuration: CameraConfiguration, timeout: Duration = .seconds(3)) async -> ProbeResult {
         do {
             try configuration.validateControl()
             let client = try VISCAClient(configuration: configuration)
             let sink = ReplySink()
-            client.onEvent = { event in
-                switch event {
-                case .reply(let response):
-                    if sink.response == nil { sink.response = response }
-                case .failed(let reason):
-                    sink.failure = reason
-                case .ready, .stopUnconfirmed, .reconnecting:
-                    break
-                }
-            }
+            client.onEvent = { sink.receive($0) }
             client.start()
             let deadline = ContinuousClock.now + timeout
-            while sink.response == nil && sink.failure == nil && ContinuousClock.now < deadline {
+            while !Task.isCancelled && sink.response == nil && sink.failure == nil && ContinuousClock.now < deadline {
                 if client.isReady && !sink.sent {
                     do {
                         try client.send(.inquiry(.panTilt))
@@ -73,6 +67,7 @@ public enum CameraProbe {
                 try? await Task.sleep(for: .milliseconds(20))
             }
             await client.shutdown()
+            if Task.isCancelled { return .failed("Check cancelled.") }
             if let response = sink.response { return .reply(response) }
             if let failure = sink.failure { return .failed(failure) }
             return .timedOut
@@ -80,11 +75,25 @@ public enum CameraProbe {
             return .failed(error.localizedDescription)
         }
     }
-}
 
-@MainActor
-private final class ReplySink {
-    var response: VISCAResponse?
-    var failure: String?
-    var sent = false
+    @MainActor
+    private final class ReplySink {
+        var response: VISCAResponse?
+        var failure: String?
+        var sent = false
+
+        func receive(_ event: ControlEvent) {
+            switch event {
+            case .reply(let reply):
+                guard sent, response == nil else { return }
+                switch reply {
+                case .panTilt, .error: response = reply
+                case .acknowledgement, .completion, .zoom: break
+                }
+            case .failed(let reason): failure = reason
+            case .ready, .stopUnconfirmed, .reconnecting: break
+            }
+        }
+    }
+#endif
 }

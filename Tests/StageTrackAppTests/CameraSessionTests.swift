@@ -4,9 +4,91 @@ import StageTrackCore
 import XCTest
 @testable import StageTrackApp
 
+/// Read-only commissioning is independent of FFmpeg and the video feed.
+final class CameraIdentityTests: XCTestCase {
+    @MainActor
+    func testSlowProbeDoesNotPublishResultsForAnEditedAndRestoredDraft() async throws {
+        let control = try LoopbackPeer(.udp)
+        let http = try LocalCGI()
+        defer { control.close(); http.close() }
+        http.holdResponses = true
+        var configuration = try await control.start()
+        configuration.httpPort = try await http.start()
+        let console = OperatorConsole(store: nil)
+        console.draft = configuration
+        let request = Task { await console.testConnection() }
+        try await control.wait { control.packets.count == 1 && http.received.count == 1 }
+        XCTAssertTrue(console.probing)
+        // Try to refresh while the read-only probe is still in flight.
+        await console.testConnection()
+        console.draft.viscaAddress = 2
+        console.draft = configuration
+        control.reply([1, 17, 0, 11, 0, 0, 0, 0, 144, 80, 0, 0, 0, 1, 0, 0, 0, 2, 255])
+        http.finishResponses()
+        await request.value
+        XCTAssertTrue(console.info.isEmpty)
+        XCTAssertFalse(console.probing)
+        XCTAssertEqual(control.packets.count, 1)
+        XCTAssertEqual(http.received.count, 1)
+        XCTAssertTrue(console.simulator)
+        await console.shutdown()
+    }
+}
+
 /// A complete, loopback-only camera session. These tests exercise the operator
 /// model and all three camera protocols together, not just the individual codecs.
 final class CameraSessionTests: XCTestCase {
+    @MainActor
+    func testControlRecoveryCannotReplayPresetSetup() async throws {
+        guard FFmpeg.locate() != nil else { throw XCTSkip("Install FFmpeg to test the live control path.") }
+        let control = try LoopbackPeer(.udp)
+        let video = try LocalRTSP()
+        defer { video.close(); control.close() }
+        video.dropFirstAutomatically = false
+        video.stall = true
+        let console = OperatorConsole(store: nil)
+        var configuration = try await control.start()
+        configuration.rtspPort = try await startVideo(video)
+        console.draft = configuration
+        console.login = video.login
+        await console.connect()
+        try await control.wait { control.packets.count == 2 }
+        control.reply([1, 17, 0, 4, 0, 0, 0, 1, 144, 96, 65, 255])
+        try await control.wait { console.control == .rejected(0x41) }
+        XCTAssertFalse(console.canControl)
+        XCTAssertTrue(console.controlStatus.contains("VISCA address"))
+        control.reply([1, 17, 0, 11, 0, 0, 0, 0, 144, 80, 0, 0, 0, 1, 0, 0, 0, 2, 255])
+        try await control.wait { console.controlReady && video.plays == 1 }
+        // Only the simulator supplies pixels here; the loopback feed stalls.
+        let sample = try await SimulatorVideoSource().preview(at: 0, pose: CameraPose(), framing: .head)
+        let subject = try XCTUnwrap(sample.people.first)
+        let face = Person(box: subject.box, anchor: .face)
+        let estimate = Person(box: subject.box, anchor: .body)
+        let other = Person(box: CGRect(x: 0.2, y: 0.2, width: 0.05, height: 0.1), anchor: .body)
+        console.accept(PreviewFrame(image: sample.image, people: [other, face],
+                                    receivedAt: ProcessInfo.processInfo.systemUptime))
+        XCTAssertTrue(console.canStart)
+        console.lock(at: face.center)
+        XCTAssertEqual(console.trackingDetail, "Face detected")
+        console.accept(PreviewFrame(image: sample.image, people: [estimate],
+                                    receivedAt: ProcessInfo.processInfo.systemUptime))
+        XCTAssertEqual(console.trackingDetail, "Head estimated")
+        console.choosePreset(2)
+        try await control.wait { console.issued.contains(.motionSyncSpeed(7)) }
+        let probe = ProcessInfo.processInfo.systemUptime + OperatorConsole.controlQuietInterval + 0.1
+        console.checkControlFreshness(at: probe)
+        console.checkControlFreshness(at: probe + OperatorConsole.controlProbeGrace + 0.1)
+        XCTAssertFalse(console.controlReady)
+        XCTAssertNil(console.selectedPreset)
+        try await control.wait { control.packets.count >= 4 }
+        control.reply([1, 17, 0, 11, 0, 0, 0, 3, 144, 80, 0, 0, 0, 1, 0, 0, 0, 2, 255])
+        try await control.wait { console.controlReady }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(console.issued.contains(.preset(.recall, 2)))
+        XCTAssertFalse(console.tracking)
+        await console.shutdown()
+    }
+
     @MainActor
     func testLiveReadinessManualOverrideCGIFenceAndPausedReconnect() async throws {
         guard FFmpeg.locate() != nil else { throw XCTSkip("Install FFmpeg to test the live control path.") }
@@ -30,6 +112,10 @@ final class CameraSessionTests: XCTestCase {
             try await control.wait { control.packets.count >= 2 }
             XCTAssertFalse(console.controlReady, "Socket readiness alone must not enable a real camera")
             XCTAssertFalse(console.canStart)
+            console.choosePreset(95)
+            XCTAssertNil(console.selectedPreset)
+            XCTAssertFalse(console.sendingCGI, "Reserved preset must not reach the CGI client")
+            console.showWarning(nil)
             XCTAssertEqual(control.packets[0], try VISCA.packet(.inquiry(.panTilt), transport: .udp))
             XCTAssertEqual(control.packets[1], try VISCA.packet(.inquiry(.zoom), transport: .udp, sequence: 1))
             control.reply([1,17,0,11,0,0,0,0, 144,80, 0,0,0,2, 15,15,15,15,255])
@@ -39,6 +125,18 @@ final class CameraSessionTests: XCTestCase {
             XCTAssertEqual(console.source, .live)
             XCTAssertFalse(console.tracking)
             XCTAssertTrue(console.position.contains("P 2  T -1"))
+            console.draft.viscaAddress = 3
+            await console.testConnection()
+            XCTAssertTrue(console.info.contains("differ"))
+            console.draft.viscaAddress = 1
+            XCTAssertTrue(console.info.isEmpty)
+            console.selectGeneration(.autoGeneric)
+            console.setInvertPanTilt(true)
+            console.draft.host = "unapplied.invalid"
+            XCTAssertTrue(console.controlDestination?.contains(config.host) == true)
+            XCTAssertFalse(console.controlDestination?.contains(console.draft.host) == true)
+            XCTAssertEqual(console.settings.camera, config, "Editing a live draft must not change outgoing commands")
+            console.draft = config
             console.toggleTracking()
             XCTAssertTrue(console.tracking)
             console.beginManual(.move(x: 1, y: 0))
@@ -80,34 +178,7 @@ final class CameraSessionTests: XCTestCase {
             XCTAssertEqual(console.velocity, .stopped)
             XCTAssertTrue(console.canStart)
 
-            // Lose only VISCA while the video is still healthy. The idle
-            // probe must be bounded and a recovered reply must not move.
-            console.beginManual(.move(x: -1, y: 0))
-            let time = ProcessInfo.processInfo.systemUptime
-            let quiet = OperatorConsole.controlQuietInterval
-            let grace = OperatorConsole.controlProbeGrace
-            console.checkControlFreshness(at: time + quiet + 0.1)
-            console.checkControlFreshness(at: time + quiet + 0.2)
-            try await control.wait { control.packets.count >= 11 }
-            XCTAssertEqual(control.packets[10], try VISCA.packet(.inquiry(.panTilt), transport: .udp, sequence: 10))
-            console.checkControlFreshness(at: time + quiet + grace + 0.1)
-            XCTAssertFalse(console.controlReady)
-            XCTAssertFalse(console.canJog)
-            XCTAssertNil(console.manual)
-            XCTAssertEqual(console.velocity, .stopped)
-            try await control.wait { control.packets.count >= 12 }
-            XCTAssertEqual(control.packets[11], try VISCA.packet(.stop, transport: .udp, sequence: 11))
-            // An unresponsive but open VISCA socket can still retry the stop.
-            // Do not start a CGI home until the retry is resolved.
-            console.home()
-            try await control.wait { control.packets.count >= 13 }
-            XCTAssertEqual(http.received.count, 1)
-            control.complete(12)
-            control.reply([1,17,0,11,0,0,0,10, 144,80, 0,0,0,2, 15,15,15,15,255])
-            try await control.wait { console.controlReady && !console.sendingCGI }
-            XCTAssertEqual(http.received.count, 2)
-            XCTAssertNil(console.manual)
-            XCTAssertFalse(console.tracking)
+            try await verifyControlTimeout(console: console, control: control, http: http)
             await console.useSimulator()
             try await control.wait { console.simulator && console.frame != nil && !video.connected }
             XCTAssertFalse(console.controlReady)
@@ -118,6 +189,47 @@ final class CameraSessionTests: XCTestCase {
             throw error
         }
         await console.shutdown()
+    }
+
+    @MainActor
+    private func verifyControlTimeout(console: OperatorConsole, control: LoopbackPeer, http: LocalCGI) async throws {
+        // Lose only VISCA while the video is still healthy. The idle
+        // probe must be bounded and a recovered reply must not move.
+        console.beginManual(.move(x: -1, y: 0))
+        let time = ProcessInfo.processInfo.systemUptime
+        let quiet = OperatorConsole.controlQuietInterval
+        let grace = OperatorConsole.controlProbeGrace
+        console.checkControlFreshness(at: time + quiet + 0.1)
+        console.checkControlFreshness(at: time + quiet + 0.2)
+        try await control.wait { control.packets.count >= 11 }
+        XCTAssertEqual(control.packets[10], try VISCA.packet(.inquiry(.panTilt), transport: .udp, sequence: 10))
+        console.savingPreset = true
+        console.checkControlFreshness(at: time + quiet + grace + 0.1)
+        XCTAssertFalse(console.controlReady)
+        XCTAssertTrue(console.position.isEmpty)
+        XCTAssertFalse(console.savingPreset)
+        XCTAssertTrue(console.control.needsAttention)
+        XCTAssertEqual(console.trackingDetail, "No VISCA reply")
+        console.editZone(true)
+        XCTAssertEqual(console.trackingDetail, "No VISCA reply", "A fault must stay visible even while editing")
+        console.editZone(false)
+        XCTAssertFalse(console.canJog)
+        XCTAssertNil(console.manual)
+        XCTAssertEqual(console.velocity, .stopped)
+        try await control.wait { control.packets.count >= 12 }
+        XCTAssertEqual(control.packets[11], try VISCA.packet(.stop, transport: .udp, sequence: 11))
+        // An unresponsive but open VISCA socket can still retry the stop.
+        // Do not start a CGI home until the retry is resolved.
+        console.home()
+        try await control.wait { control.packets.count >= 13 }
+        XCTAssertEqual(http.received.count, 1)
+        control.complete(12)
+        control.reply([1,17,0,11,0,0,0,10, 144,80, 0,0,0,2, 15,15,15,15,255])
+        try await control.wait { console.controlReady && !console.sendingCGI }
+        XCTAssertFalse(console.position.contains("Z "), "Don't combine fresh pan/tilt with stale zoom")
+        XCTAssertEqual(http.received.count, 2)
+        XCTAssertNil(console.manual)
+        XCTAssertFalse(console.tracking)
     }
 
     @MainActor

@@ -1,8 +1,93 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import StageTrackCore
 
 final class ConfigurationTests: XCTestCase {
+    func testCustomEndpointCannotSilentlyUseAnInvalidHostPortOrOversizedStream() throws {
+        var camera = CameraConfiguration()
+        camera.stream = .custom
+        let base = "rtsp://127.0.0.1"
+        let huge = String(repeating: "x", count: 10_000)
+        let invalid = [
+            base + ":/1", base + ":999999999999999999999/1", base + ":65536/1", base + ":0/1",
+            "rtsp://127.0.0.999/main", "rtsp://x%2Fy/main", base + "/a\u{0}b", base + "/" + huge
+        ]
+        for (index, text) in invalid.enumerated() {
+            camera.customURL = text
+            XCTAssertThrowsError(try camera.streamURL(), "Malformed endpoint \(index)")
+            XCTAssertTrue(camera.persistable.customURL.isEmpty, "Invalid endpoint \(index) should not persist")
+        }
+        for text in ["rtsp://[::1]:554/main", "rtsp://[::1]/main", base + ":65535/live"] {
+            camera.customURL = text
+            XCTAssertEqual(try camera.streamURL().absoluteString, text)
+            XCTAssertEqual(camera.persistable.customURL, text)
+        }
+        XCTAssertThrowsError(try camera.streamURL(login: .init(username: "local", password: huge)))
+    }
+
+    func testImportedInvalidFallbackCannotTurnIntoAPermissionForAnotherShot() {
+        for slot in [Int.min, -1, 90, 95, 99, 255, .max] {
+            var imported = AppSettings()
+            imported.tracking.fallbackEnabled = true
+            imported.tracking.fallbackPreset = slot
+            let checked = imported.validated
+            XCTAssertFalse(checked.tracking.fallbackEnabled, "Unsafe slot \(slot)")
+            XCTAssertNoThrow(try CameraCommand.preset(.recall, checked.tracking.fallbackPreset)
+                .prepared(for: checked.camera))
+        }
+        var verified = AppSettings()
+        verified.tracking.fallbackEnabled = true
+        verified.tracking.fallbackPreset = 254
+        XCTAssertTrue(verified.validated.tracking.fallbackEnabled)
+    }
+
+    func testPastedPortCannotSilentlySelectADifferentEndpoint() {
+        for text in ["", "0", "-80", " 80", "5a678", "１２", "📹1", "12\n59", "65536", "123456",
+                     String(repeating: "8", count: 100_000)] {
+            XCTAssertEqual(CameraConfiguration.parsePort(text), 0)
+        }
+        for port in [1, 80, 554, 1259, 5678, 65535] {
+            XCTAssertEqual(CameraConfiguration.parsePort(String(port)), port)
+        }
+        var camera = CameraConfiguration()
+        XCTAssertNotNil(camera.controlProblem)
+        camera.host = "127.0.0.1"
+        XCTAssertNil(camera.controlProblem)
+        var other = camera
+        other.viscaAddress = 2
+        XCTAssertFalse(camera.matchesControl(other))
+        other = camera
+        other.port = 0
+        XCTAssertTrue(other.controlProblem?.contains("VISCA port") == true)
+        XCTAssertFalse(camera.matchesControl(other))
+        camera.httpPort = .max
+        XCTAssertTrue(camera.controlProblem?.contains("HTTP port") == true)
+    }
+
+    func testImportedPresetNamesAreSingleLineGraphemeBoundedAndNeverBlank() {
+        var input = AppSettings()
+        let emoji = "👩🏽‍🎤"
+        input.presetLabels = [" \t\n ", " Left\nmid\t#1 ", String(repeating: emoji, count: 50_000)]
+        let labels = input.validated.presetLabels
+        XCTAssertEqual(labels.count, 9)
+        XCTAssertEqual(labels[0], "Preset 1")
+        XCTAssertEqual(labels[1], "Left mid #1")
+        XCTAssertEqual(labels[2], String(repeating: emoji, count: 24))
+        XCTAssertEqual(labels[8], "Preset 9")
+    }
+
+    func testProbeDoesNotDescribeAnAckOrRejectionAsAPosition() {
+        let camera = CameraConfiguration()
+        let ack = CameraProbe.describe(.reply(.acknowledgement(socket: 1)), configuration: camera)
+        XCTAssertTrue(ack.localizedCaseInsensitiveContains("no position"))
+        let denied = CameraProbe.describe(.reply(.error(socket: 0, code: 0x41)), configuration: camera)
+        XCTAssertTrue(denied.localizedCaseInsensitiveContains("rejected"))
+        XCTAssertFalse(denied.contains("answered"))
+    }
+
     func testCGIPathsAndBounds() throws {
         let base = "http://10.1.2.3/cgi-bin/"
         XCTAssertEqual(try CGICommand.home.url(host: "10.1.2.3").absoluteString, base + "ptzctrl.cgi?ptzcmd&home")
@@ -64,18 +149,14 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertThrowsError(try config.streamURL())
     }
 
-    func testAuthenticationEscapedAndKeptOutOfArgumentsAndStorage() throws {
+    func testAuthenticationEscapedAndKeptOutOfStorage() throws {
         var config = CameraConfiguration()
         config.host = "camera.local"
         let login = StreamLogin(username: "a@b", password: "p:x@/% ' #")
         let url = try config.streamURL(login: login)
         XCTAssertEqual(url.absoluteString, "rtsp://a%40b:p%3Ax%40%2F%25%20%27%20%23@camera.local:554/2")
-        XCTAssertFalse(FFmpeg.arguments.joined().contains("camera.local"))
-        XCTAssertFalse(FFmpeg.arguments.joined().contains("a%40b"))
-        XCTAssertTrue(String(decoding: try FFmpeg.input(url), as: UTF8.self).contains(url.absoluteString))
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(config), as: UTF8.self).contains("a%40b"))
         XCTAssertThrowsError(try config.streamURL(login: StreamLogin(password: "no-user")))
-        XCTAssertThrowsError(try FFmpeg.input(URL(fileURLWithPath: "/")))
     }
 
     func testGenerationSwitchPreservesCustomPorts() {
@@ -296,7 +377,7 @@ final class ConfigurationTests: XCTestCase {
     }
 }
 
-private final class FakeCameraHTTP: URLProtocol, @unchecked Sendable {
+private final class FakeCameraHTTP: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -310,3 +391,7 @@ private final class FakeCameraHTTP: URLProtocol, @unchecked Sendable {
     }
     override func stopLoading() {}
 }
+
+#if os(macOS)
+extension FakeCameraHTTP: @unchecked Sendable {}
+#endif

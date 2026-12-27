@@ -91,6 +91,18 @@ final class ConsoleTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeKeyboardNavigationDoesNotOperateTheCamera() {
+        _ = NSApplication.shared
+        let button = NSButton()
+        XCTAssertTrue(Keyboard.controlOwnsKey(49, responder: button))
+        XCTAssertTrue(Keyboard.controlOwnsKey(124, responder: NSSegmentedControl()))
+        XCTAssertTrue(Keyboard.controlOwnsKey(126, responder: NSSlider()))
+        XCTAssertTrue(Keyboard.controlOwnsKey(0, responder: NSTextField()))
+        XCTAssertFalse(Keyboard.controlOwnsKey(53, responder: button))
+        XCTAssertFalse(Keyboard.controlOwnsKey(49, responder: nil))
+    }
+
+    @MainActor
     func testKeyboardChordsReleaseAndInputProtection() async throws {
         let console = OperatorConsole(store: nil)
         _ = try await preview(console)

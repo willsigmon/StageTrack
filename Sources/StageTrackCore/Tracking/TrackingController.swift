@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 public enum TrackingPhase: Equatable, Sendable {
@@ -20,12 +19,16 @@ public struct TrackingController {
     private var gate = VelocityGate()
     private var previous: Person?
     private var lastSeenAt: Double?
-    private var drift = CGVector.zero
+    private var drift = (dx: 0.0, dy: 0.0)
     private var filtered: CGRect?
     private var lastTime: Double?
     private var lostSince: Double?
     private var settleUntil: Double?
     public private(set) var isLocked = false
+
+    /// The actual match, not necessarily the first detection or the smoothed
+    /// reticle. A held box is a last known location, not a current observation.
+    public var observation: Person? { lostSince == nil ? previous : nil }
 
     public init() {}
 
@@ -57,7 +60,7 @@ public struct TrackingController {
                                 zone: StageZone, profile: CameraGeneration = .autoGeneric,
                                 driving: Bool = true) -> TrackingOutput {
         let tuning = profile.defaults
-        var s = settings.clamped(toPreset: tuning.maxPreset)
+        var s = settings.validated(for: profile)
         if !driving { s.fallbackEnabled = false }
         let dt = min(0.15, max(1.0 / 240, time - (lastTime ?? time - 1.0 / 30)))
         lastTime = time
@@ -111,7 +114,7 @@ public struct TrackingController {
             drift.dx += (dx / scale - drift.dx) * alpha
             drift.dy += (dy / scale - drift.dy) * alpha
         } else {
-            drift = .zero
+            drift = (0, 0)
         }
         previous = person
         lastSeenAt = time
@@ -129,7 +132,7 @@ public struct TrackingController {
             let radius = min(0.18, max(0.075, previous.box.width * 0.95))
             let ranked = people.compactMap { person -> (person: Person, cost: Double)? in
                 let distance = hypot(person.center.x - previous.center.x, person.center.y - previous.center.y)
-                let ratio = person.box.height / previous.box.height
+                let ratio = Double(person.box.height / previous.box.height)
                 guard distance <= radius, (0.5...2.0).contains(ratio) else { return nil }
                 let error = hypot(person.center.x - expected.x, person.center.y - expected.y)
                 return (person, error + 0.08 * abs(log(ratio)))
@@ -177,7 +180,7 @@ public struct TrackingController {
     private mutating func resetTarget() {
         previous = nil
         lastSeenAt = nil
-        drift = .zero
+        drift = (0, 0)
         filtered = nil
         lastTime = nil
         lostSince = nil
