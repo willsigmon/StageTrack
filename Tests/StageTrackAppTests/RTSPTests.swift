@@ -20,6 +20,8 @@ final class LocalRTSP {
     var login = StreamLogin(username: "operator", password: "local")
     var dropFirstAutomatically = true
     var stall = false
+    /// Method whose request closes the session instead of getting a reply.
+    var dropOn: String?
     private(set) var plays = 0
     private(set) var authOK = false
     private(set) var connected = false
@@ -82,6 +84,7 @@ final class LocalRTSP {
     }
 
     private func respond(_ header: String, to client: NWConnection) {
+        if let dropOn, header.hasPrefix(dropOn + " ") { client.cancel(); return }
         let lines = header.components(separatedBy: "\r\n")
         guard let seq = lines.first(where: { $0.hasPrefix("CSeq:") }) else { return }
         var status = "200 OK"
@@ -191,6 +194,30 @@ final class RTSPTests: XCTestCase {
         XCTAssertTrue(received)
         XCTAssertEqual(retry, 1)
         XCTAssertEqual(server.plays, 1)
+    }
+
+    @MainActor
+    func testRealFFmpegRetriesWhenCameraDropsTheHandshake() async throws {
+        guard FFmpeg.locate() != nil else { throw XCTSkip("Install FFmpeg for the local RTSP integration test.") }
+        let server = try LocalRTSP()
+        defer { server.close() }
+        server.dropOn = "DESCRIBE"
+        let source = try FFmpegVideoSource(url: await server.start())
+        let safety = Task {
+            try? await Task.sleep(for: .seconds(7))
+            if !Task.isCancelled { source.cancel() }
+        }
+        defer { safety.cancel() }
+        var retry: Int?
+        loop: for await event in source.events() {
+            switch event {
+            case .reconnecting(let seconds, _): retry = seconds; break loop
+            case .failed(let reason): XCTFail(reason); break loop
+            case .connecting, .frame: break
+            }
+        }
+        await source.stop()
+        XCTAssertEqual(retry, 1)
     }
 
     @MainActor

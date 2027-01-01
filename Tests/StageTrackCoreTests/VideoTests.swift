@@ -125,6 +125,11 @@ final class VideoTests: XCTestCase {
             ("dyld[99]: Library not loaded: /usr/local/opt/x264/lib/libx264.dylib", .decoderLaunch),
             ("rtsp://user:401\(secret)@cam.local/2\nConnection refused", .unreachable),
             ("option timeout 4000000\n\(url)", .endOfStream),
+            ("[tcp @ 0x7f8a401c00] Connection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable),
+            ("[tcp @ 0x7f8a403c00] Connection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable),
+            ("[tcp @ 0x7f8a404c00] Connection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable),
+            ("[rtsp @ 0x7f8a401c00] method DESCRIBE failed: 404", .streamNotFound),
+            ("[rtsp @ 0x7f8a404c00] method DESCRIBE failed: 401", .authentication),
         ]
         var messages: [String] = []
         for (sample, expected) in samples {
@@ -186,6 +191,17 @@ final class VideoTests: XCTestCase {
             ("method DESCRIBE failed: 404 Not Found", .streamNotFound, true),
             ("Could not find codec parameters for stream 0", .unsupportedCodec, true),
             ("Connection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable, false),
+            // A camera that drops the handshake or is busy is not a broken decoder.
+            ("[in#0 @ 0x7b21014000] Impossible to open '\(address)'\n" +
+             "Error opening input files: Invalid data found when processing input", .endOfStream, false),
+            ("[rtsp @ 0x7a55414280] method DESCRIBE failed: 503 (Service Unavailable)\n" +
+             "Error opening input files: Server returned 5XX Server Error reply", .endOfStream, false),
+            ("[rtsp @ 0x7771400280] method SETUP failed: 453 (Not Enough Bandwidth)", .endOfStream, false),
+            ("[vf#0:0 @ 0x7546834000] Cannot determine format of input 0:0 after EOF", .endOfStream, false),
+            ("[concat @ 0x7b21014000] Impossible to open '\(address)'\n" +
+             "Error opening input files: Protocol not found", .decoderLaunch, true),
+            ("[rtsp @ 0x748d808280] method OPTIONS failed: 401 (Unauthorized)\n" +
+             "[in#0 @ 0x748d808000] Impossible to open '\(address)'", .authentication, true),
         ]
         for (line, expected, stops) in cases {
             let root = try temporaryScripts()
