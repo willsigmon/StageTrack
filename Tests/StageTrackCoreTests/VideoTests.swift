@@ -130,6 +130,9 @@ final class VideoTests: XCTestCase {
             ("[tcp @ 0x7f8a404c00] Connection to tcp://10.9.8.7:554 failed: Connection refused", .unreachable),
             ("[rtsp @ 0x7f8a401c00] method DESCRIBE failed: 404", .streamNotFound),
             ("[rtsp @ 0x7f8a404c00] method DESCRIBE failed: 401", .authentication),
+            ("Server returned 403", .authentication),
+            ("[h264 @ 0x7f8a000c00] QP 401 out of range\n[h264 @ 0x7f8a000c00] QP 404 out of range", .endOfStream),
+            ("[rtsp @ 0x7f8a000c00] method PLAY failed: 454 (Session Not Found)", .endOfStream),
         ]
         var messages: [String] = []
         for (sample, expected) in samples {
@@ -198,6 +201,8 @@ final class VideoTests: XCTestCase {
              "Error opening input files: Server returned 5XX Server Error reply", .endOfStream, false),
             ("[rtsp @ 0x7771400280] method SETUP failed: 453 (Not Enough Bandwidth)", .endOfStream, false),
             ("[vf#0:0 @ 0x7546834000] Cannot determine format of input 0:0 after EOF", .endOfStream, false),
+            ("[h264 @ 0x7f8a000c00] non-existing PPS 0 referenced\n[h264 @ 0x7f8a000c00] no frame!", .endOfStream, false),
+            ("[vist#0:0/h264 @ 0x7f8a000c00] [dec:h264 @ 0x7f8a000d00] Error submitting packet", .endOfStream, false),
             ("[concat @ 0x7b21014000] Impossible to open '\(address)'\n" +
              "Error opening input files: Protocol not found", .decoderLaunch, true),
             ("[rtsp @ 0x748d808280] method OPTIONS failed: 401 (Unauthorized)\n" +

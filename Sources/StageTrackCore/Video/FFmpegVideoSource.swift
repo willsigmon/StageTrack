@@ -371,11 +371,13 @@ enum StreamDiagnostics {
     /// was busy or sent no picture. Only meaningful for `.endOfStream`.
     static func reachedStream(_ diagnostics: String) -> Bool {
         let text = normalized(diagnostics)
+        // Complaints about frames received before a keyframe can fill the
+        // whole capture, so they count as evidence on their own.
         return contains(text, any: [
             "impossible to open", "server returned",
             "cannot determine format of input", "could not open encoder before eof",
             "received no packets", "nothing was written into output file",
-        ]) || matches("method [a-z_]+ failed", text)
+        ]) || matches("method [a-z_]+ failed|\\[(?:h264|hevc|vist#[^\\]]*|dec:[^\\]]*) @ 0x", text)
     }
 
     private static func normalized(_ diagnostics: String) -> String {
@@ -436,7 +438,9 @@ enum StreamDiagnostics {
     }
 
     private static func indicatesMissingStream(_ text: String) -> Bool {
-        if contains(text, any: ["not found", "no such stream"]) { return true }
+        // An expired RTSP session (454) is not a wrong stream path.
+        let path = text.replacingOccurrences(of: "session not found", with: "")
+        if contains(path, any: ["not found", "no such stream"]) { return true }
         return hasStatus("404", in: text)
     }
 
@@ -457,10 +461,10 @@ enum StreamDiagnostics {
         phrases.contains { text.contains($0) }
     }
 
-    /// FFmpeg prefixes each line with a pointer such as `0x7f8a401c00`,
-    /// whose digits must not read as a status code.
+    /// Only a number introduced as a reply status counts. FFmpeg also logs
+    /// pointers such as `0x7f8a401c00` and decoder values like `QP 401`.
     private static func hasStatus(_ codes: String, in text: String) -> Bool {
-        matches("(?<![0-9a-z_])(?:\(codes))(?![0-9a-z_])", text)
+        matches("(?:failed|returned|status|code|error|rtsp/\\d\\.\\d)[: ]+(?:\(codes))(?!\\d)", text)
     }
 
     private static func matches(_ pattern: String, _ text: String) -> Bool {
