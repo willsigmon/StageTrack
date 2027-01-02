@@ -166,6 +166,7 @@ public final class FFmpegVideoSource: @unchecked Sendable {
     private var terminating = false
     /// Reader-queue only. The raw decoder text is never stored here.
     private var diagnosed = VideoError.endOfStream
+    private var reachedStream = false
     private var diagnosedStatus: Int32 = 0
     private var diagnosedRuntime = 0.0
 
@@ -252,10 +253,10 @@ public final class FFmpegVideoSource: @unchecked Sendable {
 
     private func outcome(frames: Int) -> VideoError {
         if diagnosed != .endOfStream { return diagnosed }
-        // Exited before any picture and before the RTSP timeout. A refused
-        // connection names itself in the decoder text; this is a binary that
+        // Exited before any picture and before the RTSP timeout. Unless the
+        // decoder reports that it tried the stream, this is a binary that
         // never started decoding.
-        if frames == 0 && diagnosedRuntime < 3 && diagnosedStatus != 0 {
+        if frames == 0 && !reachedStream && diagnosedRuntime < 3 && diagnosedStatus != 0 {
             return .decoderLaunch
         }
         return .endOfStream
@@ -272,6 +273,7 @@ public final class FFmpegVideoSource: @unchecked Sendable {
         var watchdog: DispatchSourceTimer?
         let startedAt = ProcessInfo.processInfo.systemUptime
         diagnosed = .endOfStream
+        reachedStream = false
         diagnosedStatus = 0
         diagnosedRuntime = 0
         defer {
@@ -295,7 +297,9 @@ public final class FFmpegVideoSource: @unchecked Sendable {
             // writer still flushing cannot be killed by SIGPIPE.
             try? stdout.fileHandleForReading.close()
             // Classify, then drop the text. It can echo the stdin URL.
-            diagnosed = StreamDiagnostics.classify(capture.finish())
+            let diagnostics = capture.finish()
+            diagnosed = StreamDiagnostics.classify(diagnostics)
+            reachedStream = StreamDiagnostics.reachedStream(diagnostics)
             lock.withLock { child = nil }
         }
         // The manifest is smaller than the pipe capacity. Writing before
@@ -354,13 +358,30 @@ public final class FFmpegVideoSource: @unchecked Sendable {
 /// `VideoError`, never this buffer.
 enum StreamDiagnostics {
     static func classify(_ diagnostics: String) -> VideoError {
-        let text = redact(String(diagnostics.prefix(12_288))).lowercased()
+        let text = normalized(diagnostics)
         if indicatesLaunch(text) { return .decoderLaunch }
         if indicatesAuthentication(text) { return .authentication }
         if indicatesCodec(text) { return .unsupportedCodec }
         if indicatesMissingStream(text) { return .streamNotFound }
         if indicatesUnreachable(text) { return .unreachable }
         return .endOfStream
+    }
+
+    /// FFmpeg ran and tried the stream, but the camera dropped the session,
+    /// was busy or sent no picture. Only meaningful for `.endOfStream`.
+    static func reachedStream(_ diagnostics: String) -> Bool {
+        let text = normalized(diagnostics)
+        // Complaints about frames received before a keyframe can fill the
+        // whole capture, so they count as evidence on their own.
+        return contains(text, any: [
+            "impossible to open", "server returned",
+            "cannot determine format of input", "could not open encoder before eof",
+            "received no packets", "nothing was written into output file",
+        ]) || matches("method [a-z_]+ failed|\\[(?:h264|hevc|vist#[^\\]]*|dec:[^\\]]*) @ 0x", text)
+    }
+
+    private static func normalized(_ diagnostics: String) -> String {
+        redact(String(diagnostics.prefix(12_288))).lowercased()
     }
 
     /// Remove stream URLs and userinfo before matching. The result is not logged.
@@ -405,7 +426,7 @@ enum StreamDiagnostics {
             "unauthorized", "authentication", "authorization failed",
             "authorization required", "www-authenticate", "forbidden",
         ]) { return true }
-        return matches("(?<!\\d)(?:401|403)(?!\\d)", text)
+        return hasStatus("401|403", in: text)
     }
 
     private static func indicatesCodec(_ text: String) -> Bool {
@@ -417,8 +438,10 @@ enum StreamDiagnostics {
     }
 
     private static func indicatesMissingStream(_ text: String) -> Bool {
-        if contains(text, any: ["not found", "no such stream"]) { return true }
-        return matches("(?<!\\d)404(?!\\d)", text)
+        // An expired RTSP session (454) is not a wrong stream path.
+        let path = text.replacingOccurrences(of: "session not found", with: "")
+        if contains(path, any: ["not found", "no such stream"]) { return true }
+        return hasStatus("404", in: text)
     }
 
     private static func indicatesUnreachable(_ text: String) -> Bool {
@@ -436,6 +459,12 @@ enum StreamDiagnostics {
 
     private static func contains(_ text: String, any phrases: [String]) -> Bool {
         phrases.contains { text.contains($0) }
+    }
+
+    /// Only a number introduced as a reply status counts. FFmpeg also logs
+    /// pointers such as `0x7f8a401c00` and decoder values like `QP 401`.
+    private static func hasStatus(_ codes: String, in text: String) -> Bool {
+        matches("(?:failed|returned|status|code|error|rtsp/\\d\\.\\d)[: ]+(?:\(codes))(?!\\d)", text)
     }
 
     private static func matches(_ pattern: String, _ text: String) -> Bool {

@@ -192,17 +192,27 @@ public struct CameraConfiguration: Equatable, Codable, Sendable {
 
     public static func validHost(_ host: String) -> Bool {
         guard !host.isEmpty, host.utf8.count <= 253, !host.utf8.contains(0) else { return false }
+        if validIPv4(host) { return true }
 #if canImport(Network)
-        if IPv4Address(host) != nil || IPv6Address(host) != nil { return true }
+        if IPv6Address(host) != nil { return true }
 #else
-        var ipv4 = in_addr()
         var ipv6 = in6_addr()
-        if inet_pton(AF_INET, host, &ipv4) == 1 || inet_pton(AF_INET6, host, &ipv6) == 1 { return true }
+        if inet_pton(AF_INET6, host, &ipv6) == 1 { return true }
 #endif
         guard host.contains(where: { $0.isLetter }) else { return false }
         return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
             (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
             label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
+
+    /// Four decimal octets only. Network.framework's parser also accepts
+    /// shorthand and would turn a half-typed "192.168.1" into 192.168.0.1.
+    private static func validIPv4(_ host: String) -> Bool {
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.allSatisfy { octet in
+            (1...3).contains(octet.utf8.count) && octet.utf8.allSatisfy { (48...57).contains($0) } &&
+            UInt8(octet) != nil
         }
     }
 

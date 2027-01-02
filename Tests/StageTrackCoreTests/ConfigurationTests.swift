@@ -200,6 +200,13 @@ final class ConfigurationTests: XCTestCase {
         for value in ["", "10.0.0.256", "camera:500", "rtsp://example", "a/b", " cam.local", "x@y", "x?y", "z\nq"] {
             XCTAssertFalse(CameraConfiguration.validHost(value), value)
         }
+        // Network.framework expands shorthand such as "192.168.1" to 192.168.0.1.
+        for value in ["1", "192.168", "192.168.1", "3232235777", "192.168.1.", "192..1.1", "1.2.3.4.5"] {
+            XCTAssertFalse(CameraConfiguration.validHost(value), value)
+        }
+        for value in ["192.168.1.100", "0.0.0.0", "255.255.255.255", "::1", "fe80::1", "cam1.local"] {
+            XCTAssertTrue(CameraConfiguration.validHost(value), value)
+        }
         var config = CameraConfiguration()
         config.host = "cam.local"
         config.port = 0
